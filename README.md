@@ -2,61 +2,81 @@
 
 A standalone GitHub Actions project for a small, single-file GNU C compiler distribution. It has no dependency on Ελληνικά-C. The build downloads source archives, compiles GCC and compresses the installed files into a native launcher. The first invocation extracts a private copy and immediately runs the requested command. Subsequent invocations reuse that copy.
 
-**Status** · The packaging code was tested with Debian GCC 14.2.0 on x86-64 Linux. The Windows and Darwin GCC 16.2.0 builds still need their first runs on GitHub Actions. This source archive contains build scripts and tests. It includes no prebuilt GCC.
+This repository contains source, build scripts and tests. Windows ARM64 and the two Linux builds are experimental. Run their manual jobs before tagging a release.
 
 | Output from a successful run | Build platform | What the end user needs |
 |---|---|---|
 | `gcc.exe` | Linux x64 with Docker, then tested on Windows x64 | A modern x64 Windows installation and a writable user profile |
+| `gcc-windows-arm64.exe` | Linux x64 with Docker, then tested on Windows 11 ARM64 | Windows 11 ARM64 and a writable user profile |
 | `gcc-macos-arm64` | Apple Silicon Mac | macOS 15+ and Apple Command Line Tools or Xcode |
 | `gcc-macos-x86_64` | Intel Mac | macOS 15+ and Apple Command Line Tools or Xcode |
+| `gcc-linux-amd64` | Native x86-64 Ubuntu runner with Docker | x86-64 Linux, a writable home directory and permission to execute cached tools |
+| `gcc-linux-arm64` | Native AArch64 Ubuntu runner with Docker | AArch64 Linux with the same home and execution permissions |
 
-Each build generates programs for its own platform. Windows includes private MinGW-w64 headers, import libraries, runtime objects and GNU Binutils. It needs no separate MinGW installation, Unix shell, Visual Studio, Python or Docker at run time. The Windows compiler uses the Windows system C runtime. Mac builds use the selected Apple SDK and system tools. No Homebrew runtime installation is intended. Each executable ships a C-only GCC. The temporary compilers used to build GCC support C++. This package omits C++, Fortran, 32-bit multilib, LTO, the IDE, shell and debugger.
+Each build generates programs for its own platform. Windows includes private MinGW-w64 headers, import libraries, runtime objects and GNU Binutils. It needs no separate MinGW installation, Unix shell, Visual Studio, Python or Docker at run time. The Windows compiler uses the Windows system C runtime. Linux builds include a static musl C library, headers, startup files, GCC and selected GNU Binutils. Mac builds use the selected Apple SDK and system tools. No Homebrew runtime installation is intended. Each executable ships a C-only GCC. The temporary compilers used to build GCC support C++. This package omits C++, Fortran, 32-bit multilib, LTO, the IDE, shell and debugger.
 
 ## Run on GitHub
 
-Create an empty, separate repository. Place the contents of this folder at the repository root, including the hidden `.github` folder. For example, from the directory containing the downloaded ZIP on Debian, run the following after substituting your own empty repository URL.
+Commit the files at the root of your GCC One repository, including both YAML files in `.github/workflows/`. Once the workflow is on the default branch, open **Actions → Build portable GCC 16.2.0 → Run workflow**.
+
+| Manual selection | Builds |
+|---|---|
+| `windows-arm64` | Windows ARM64 only |
+| `windows-x64` | Windows x64 only |
+| `windows` | Both Windows targets |
+| `macos-arm64` or `macos-x86_64` | One Mac target |
+| `macos` | Both Mac targets |
+| `linux-amd64` or `linux-arm64` | One Linux target |
+| `linux` | Both Linux targets |
+| `all` | All six |
+
+The Windows jobs build from source on separate Linux runners. Each passes the result to its own native Windows runner. The Mac and Linux jobs each build and test on the matching hardware. A manual run only uploads workflow artifacts. Turn off `keep_sources` for a test run to save storage. For an authenticated GitHub CLI in the repository directory, run the following.
 
 ```bash
-unzip gcc-one-16.2.0.zip
-cd gcc-one
-git init -b main
-git add .
-git commit -m "Build a single-file GCC 16.2 C toolchain"
-git remote add origin https://github.com/YOUR-ACCOUNT/gcc-one.git
-git push -u origin main
-```
-
-The workflow must be on the default branch. Go to **Actions → Build portable GCC 16.2.0 → Run workflow**. Choose `windows` for the first Windows-only trial or `all` for Windows and both Mac architectures. The optional source artifacts default to enabled. The workflow runs manually, has read-only repository permissions and publishes no releases. Hosted runner minutes and artifact storage may apply depending on repository visibility and plan.
-
-With an authenticated GitHub CLI you can also trigger it from the repository directory.
-
-```bash
-gh workflow run build.yml -f platform=windows -f keep_sources=true
+gh workflow run build.yml --ref master -f platform=windows-x64 -f keep_sources=false
 gh run list --workflow build.yml --limit 5
 ```
 
-Open the run and choose the final artifact whose name starts with `gcc-16.2.0-`. The workflow uploads it only after the native tests pass. The `untested-windows` handoff is an intermediate artifact. Final artifacts and matching source snapshots expire after seven days. The GitHub download is a ZIP containing the one executable and an optional SHA-256 checksum file. Extract it before running. Only the executable is needed afterward.
+To run just the two Linux builds, select `linux` instead. For each Windows or Linux build, the log prints elapsed time, last known build stage, line count, seconds since the last output and free disk space every minute. A growing line count shows new output. A quiet compiler can still be working. On failure check the first diagnostic and the last lines printed by the build.
+
+Download the tested artifact beginning with `gcc-16.2.0-`. The `untested-windows-*` artifacts are temporary inputs for the native tests. Manual builds retain final artifacts for seven days. Extract the ZIP before use. Users only need the matching executable.
+
+## Tag releases
+
+Branch pushes and merges do not start a build. Pushing a new tag matching `vMAJOR.MINOR.PATCH` builds and tests all six targets. After they pass, the release job verifies the binaries and source archives, checks the tag still points to the built commit, and creates a GitHub Release. Its eight assets are the six executables, `SHA256SUMS` and `gcc-one-sources.tar`. Only this job has write permission. Release staging artifacts expire after two days.
+
+Use an unused tag after committing and pushing your changes. For example, if the next release is `v1.2.0`, run the following.
+
+```bash
+git tag -a v1.2.0 -m "GCC One v1.2.0"
+git push origin refs/tags/v1.2.0
+```
 
 ## Try it on Windows
 
-From PowerShell in the extracted artifact directory, create and run a test in a new directory.
+Run these commands from the directory containing the downloaded compiler. Choose the filename for your processor. Set `CC` to the full executable path so Ελληνικά-C can use the compiler directly, even if a different `cc` or `gcc` is on your PATH.
 
 ```powershell
-$expected = ((Get-Content .\gcc.exe.sha256 -Raw) -split '\s+')[0]
-if ((Get-FileHash .\gcc.exe -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-.\gcc.exe -dumpfullversion
-.\gcc.exe -dumpmachine
+# For Windows x64 change this filename to gcc.exe.
+$name = 'gcc-windows-arm64.exe'
+$env:CC = (Resolve-Path ".\$name").Path
+if (Test-Path "$name.sha256") {
+    $expected = ((Get-Content "$name.sha256" -Raw) -split '\s+')[0]
+    if ((Get-FileHash $env:CC -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+}
+& $env:CC -dumpfullversion
+& $env:CC -dumpmachine
 $demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 @'
 #include <stdio.h>
 int main(void) { puts("Hello from GCC"); return 0; }
 '@ | Set-Content -Encoding ascii "$demo\hello.c"
-.\gcc.exe -std=c17 -O2 "$demo\hello.c" -o "$demo\hello.exe"
+& $env:CC -std=c17 -O2 "$demo\hello.c" -o "$demo\hello.exe"
 if ($LASTEXITCODE -eq 0) { & "$demo\hello.exe" }
-.\gcc.exe --print-bundle-dir
+& $env:CC --print-bundle-dir
 ```
 
-Expected results include `16.2.0`, `x86_64-w64-mingw32` and `Hello from GCC`. The string `mingw32` in the target name is conventional even for x64. No persistent PATH or registry changes are made. You can move the launcher wherever you prefer.
+Expect GCC `16.2.0`, the target `aarch64-w64-mingw32` on ARM64 or `x86_64-w64-mingw32` on x64, and `Hello from GCC`. Both targets produce 64-bit programs. The environment setting lasts for this PowerShell session. If Ελληνικά-C is installed, check which executable it selected with `ellinika-c doctor`.
 
 ## Try it on macOS
 
@@ -65,7 +85,11 @@ Install the tools once if `xcrun --sdk macosx --show-sdk-path` cannot find an SD
 ```bash
 set -e
 compiler="./gcc-macos-$(uname -m)"
-shasum -a 256 -c "$compiler.sha256"
+if [ -f "$compiler.sha256" ]; then
+    shasum -a 256 -c "$compiler.sha256"
+elif [ -f SHA256SUMS ]; then
+    grep -F "  ${compiler#./}" SHA256SUMS | shasum -a 256 -c -
+fi
 chmod +x "$compiler"
 "$compiler" -dumpfullversion
 "$compiler" -dumpmachine
@@ -78,18 +102,61 @@ printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("Hello from GCC"); ret
 
 Mac binaries use ad hoc signatures. The workflow does not provide Developer ID signing or notarization. Windows outputs are unsigned. Platform security checks may apply to downloads.
 
+## Try it on Linux
+
+The Linux builds aim to work on a machine without development packages. They use musl and link C programs statically by default. This is useful for small standalone C programs. Projects requiring glibc-specific extensions, distribution development packages, kernel headers or dynamic libraries may need the system compiler. The launcher bypasses the bundled libc paths and static default when given an explicit `--sysroot`.
+
+Run from the download directory. This selects the right executable on Debian and other x86-64 or ARM64 Linux systems.
+
+```bash
+case "$(uname -m)" in
+    x86_64) name=gcc-linux-amd64 ;;
+    aarch64) name=gcc-linux-arm64 ;;
+    *) echo "Unsupported CPU" >&2; exit 1 ;;
+esac
+if [ -f "$name.sha256" ]; then
+    sha256sum -c "$name.sha256" || exit 1
+elif [ -f SHA256SUMS ]; then
+    grep -F "  $name" SHA256SUMS | sha256sum -c - || exit 1
+fi
+chmod +x "$name"
+export CC="$PWD/$name"
+"$CC" -dumpmachine
+"$CC" -dumpfullversion
+demo=$(mktemp -d)
+cd "$demo" || exit 1
+printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("Hello from GCC"); }' > hello.c
+"$CC" -std=c17 -Wall -O2 hello.c -o hello && ./hello
+```
+
+To explore the individual compilation stages, keep using that directory. The intermediate files show what the preprocessor, compiler and assembler each produce. The header in the extracted compiler is a readable copy.
+
+```bash
+bundle=$("$CC" --print-bundle-dir)
+head -n 25 "$bundle/sysroot/usr/include/stdio.h"
+"$CC" -E hello.c -o hello.i
+"$CC" -S hello.i -o hello.s
+"$CC" -c hello.s -o hello.o
+"$bundle/bin/objdump" -d hello.o
+"$CC" hello.o -o hello
+./hello
+```
+
+The same `CC` variable can point Ελληνικά-C at this executable. To make it available under the name `gcc`, install it into a directory already on your PATH as `gcc`. Check with `command -v gcc` before replacing any existing command.
+
 ## What happens at launch
 
 The launcher stores the payload in a read-only section of the executable. It uses zlib for decompression. No network request or external extraction program is needed. A versioned directory name comes from the first 128 bits of the payload's SHA-256 hash. The launcher writes to a staging directory and renames it into place once the extraction is complete. Concurrent launches can safely finish against the same directory. The cache ID distinguishes builds. It does not authenticate a downloaded file or recheck all cached files on every run.
 
 - Windows uses `%LOCALAPPDATA%\gcc-one\<id>`.
+- Linux uses `~/.cache/gcc-one/<id>`.
 - Mac uses `~/Library/Caches/gcc-one/<id>`.
 - Run the launcher with `--print-bundle-dir` to see the current path. To reclaim space or repair a damaged extraction, close any active compilations and delete only that build's cache directory. It will be recreated on the next invocation.
 - Source and binary output files remain in the caller's working directory unless an option specifies another path. The launcher returns GCC's exit status and reserves 125 for its own startup failures.
 
 ## Verification and local builds
 
-The workflow copies the executable to a new directory containing spaces, isolates the cache, runs two concurrent first launches, checks tool paths, compiles a Greek-named source file and links a second translation unit. It runs the result, checks invalid C returns an error, and removes and recreates the cache. Windows tests remove developer tools from PATH and use a Win32 API call. Mac tests run after the original install directory has been removed. The runner tests provide smoke coverage. A clean user VM is still a useful release check.
+The workflow copies the executable to a new directory containing spaces, isolates the cache, runs two concurrent first launches, checks tool paths, compiles a Greek-named source file and links a second translation unit. It runs the result, checks invalid C returns an error, and removes and recreates the cache. Windows tests remove developer tools from PATH and use a Win32 API call. They check the PE machine type of the launcher, extracted tools and generated executable in addition to the GCC target. The ARM64 job rejects x64 images even when Windows could run them under emulation. Mac tests run after the original install directory has been removed. Linux runs a compile and execution test in an empty root directory inside the build container. A second test runs on the Ubuntu host, clears the tool search PATH, checks the extracted sysroot paths and rejects wrong-architecture or dynamically linked ELF executables. The runner tests provide smoke coverage. A clean user VM is still a useful release check.
 
 On Debian 13, from the repository root, test the launcher with the installed compiler.
 
@@ -99,11 +166,25 @@ sudo apt-get install build-essential python3 zlib1g-dev
 bash tests/linux.sh
 ```
 
-The Debian test also checks rejection of a truncated payload. It uses system binutils and libc and produces no Linux release. To build the Windows executable locally on x86-64 Linux with Docker Engine and Buildx installed, run the following.
+The Debian test also checks rejection of a truncated payload. It uses system binutils and libc. To build the self-contained Linux version from source on a native Linux host, install Docker Engine, curl, Bash, GNU coreutils, tar and Python 3.9 or newer. The test also uses readelf from binutils. Docker installs the remaining build dependencies in a temporary container.
+
+```bash
+bash ci/linux.sh
+case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+(cd dist && sha256sum -c "gcc-linux-$arch.sha256")
+python3 tests/check.py "dist/gcc-linux-$arch" 16.2.0 "$arch"
+```
+
+To build the Windows executable locally on x86-64 Linux with Docker Engine and Buildx installed, run the following.
 
 ```bash
 docker buildx version
-bash ci/windows.sh
+# Choose one architecture.
+bash ci/windows.sh arm64
+(cd dist && sha256sum -c gcc-windows-arm64.exe.sha256)
+
+# Or build for Windows x64.
+bash ci/windows.sh x64
 (cd dist && sha256sum -c gcc.exe.sha256)
 ```
 
@@ -116,9 +197,13 @@ python3 tests/check.py "dist/gcc-macos-$(uname -m)" 16.2.0
 
 ## Source and build notes
 
-- The Windows recipe uses the [w64devkit 2.12.1 source tree](https://github.com/skeeto/w64devkit/commit/9ffa6d18ef5bec89f0dcf254e0f8bab3cd7ebb30). The build narrows its Dockerfile to the x64 compiler stages. It checks the expected layout and fails if the source recipe is incompatible. The compiler and its libraries are built from source inside Docker. A separate Windows runner tests the native result.
+- Linux uses Alpine 3.24 as the build environment and checks the GNU and [musl 1.2.6](https://musl.libc.org/releases/) source archives before compiling them. Both architectures use a single GCC build stage. The release keeps one copy of each upstream archive and the checksums and scripts for both Linux targets.
+- Both Windows jobs build their own launcher manifest using GCC’s UTF-8 resource. They link a test copy of the launcher before building the final GCC, then link it again with the real payload. The launcher's object is independent of the Binutils build directory.
+- The Windows x64 recipe uses the [w64devkit 2.12.1 source tree](https://github.com/skeeto/w64devkit/commit/9ffa6d18ef5bec89f0dcf254e0f8bab3cd7ebb30). The build narrows its Dockerfile to the x64 compiler stages. It checks the expected layout and fails if the source recipe is incompatible. The compiler and its libraries are built from source inside Docker. A separate Windows runner tests the native result.
+- Windows ARM64 uses the same checksum-pinned source downloads for GCC 16.2.0, GNU Binutils 2.47, MinGW-w64 14.0.0, GMP, MPFR and MPC. Its separate script builds the Linux cross compiler, ARM64 UCRT startup files, Windows-hosted tools and C compiler. It backports [GCC r17-825](https://github.com/gcc-mirror/gcc/commit/3d17fa457242e0ca1a304c8fc953f778dcfe02c7) for constructor priority support. The ARM64 build uses the Windows threading model. Its build script is included in `build-scripts-windows-arm64.tar.gz`, alongside `Dockerfile.windows-arm64` and a manifest for the shared source archives in the release source bundle.
+- Linux uses `~/.cache/gcc-one/<id>`.
 - Mac uses the [GNU GCC 16.2.0 sources](https://gcc.gnu.org/pub/gcc/releases/gcc-16.2.0/) and [Homebrew's Darwin patch](https://github.com/Homebrew/homebrew-core/blob/main/Patches/gcc/gcc-16.2.0.diff) from a fixed revision. It builds GMP, MPFR and MPC in the GCC source tree, disables bootstrapping and uses Apple's Clang as the initial compiler. The launcher discovers the SDK at runtime, unless the caller supplied a sysroot.
-- For a version upgrade, review both upstream recipes, refresh the archive hashes and patch, and change the expected versions and artifact names in the workflow. A different upstream Dockerfile may require changes in `ci/trim_recipe.py`.
+- For a version upgrade, review the upstream recipes, refresh the archive hashes and patch, and change the expected versions and artifact names in the workflow. A different upstream Dockerfile may require changes in `ci/trim_recipe.py`.
 - Project code is supplied under GPL-3.0-or-later. The toolchain components retain their own licenses and exceptions. For distribution, preserve the corresponding source, build scripts and notices alongside the binaries. The separate source artifacts help with that. Review them before publication and retain them beyond the temporary Actions window.
 
 [GitHub Actions manual triggers](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) · [Apple Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) · [GNU GPL version 3](https://www.gnu.org/licenses/gpl-3.0.html)

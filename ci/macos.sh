@@ -22,7 +22,12 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export SDKROOT
 export CC=/usr/bin/clang CXX=/usr/bin/clang++ CONFIG_SHELL=/bin/bash
+# libcody probes for exactly C++11. A later -std flag in CXXFLAGS would
+# override its own -std=c++11. Only the launcher explicitly requests C++17.
 export CFLAGS='-O2 -g0 -std=gnu17' CXXFLAGS='-O2 -g0'
+# GCC's x86 runtime headers use the C23 bool keyword. Keep the host
+# Clang dialect out of the target libraries compiled by the new GCC.
+export CFLAGS_FOR_TARGET='-O2 -g0 -std=gnu23'
 jobs=$(sysctl -n hw.ncpu)
 if [[ "$jobs" -gt 3 ]]; then jobs=3; fi
 if command -v gmake >/dev/null; then makecmd=$(command -v gmake); else makecmd=/usr/bin/make; fi
@@ -64,6 +69,13 @@ cd "$work/obj"
     --disable-nls --disable-werror --disable-lto --without-isl --without-zstd \
     --disable-libsanitizer --disable-libquadmath --disable-libgomp --disable-libssp \
     --disable-libitm --enable-shared=libgcc --disable-plugin --enable-checking=release
+# Check this small prerequisite before launching the parallel compiler build.
+if ! "$makecmd" MAKEINFO=true configure-libcody; then
+    if [[ -r libcody/config.log ]]; then
+        grep -n -C 6 -E 'is for C[+][+]11|error:|fatal error:' libcody/config.log >&2 || true
+    fi
+    exit 1
+fi
 "$makecmd" -j"$jobs" MAKEINFO=true all-gcc
 "$makecmd" -j"$jobs" MAKEINFO=true all-target-libgcc
 "$makecmd" MAKEINFO=true install-gcc install-target-libgcc

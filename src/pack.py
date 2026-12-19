@@ -10,13 +10,20 @@ def keep(p, platform):
     # Always preserve the GCC target directory layout, including support objects.
     if p.parts[0] == 'bin':
         programs = {'gcc', 'cpp', 'gcov'}
+        if platform == 'linux-static':
+            programs.update(('as', 'ld', 'ar', 'nm', 'objdump', 'ranlib', 'strip'))
         if platform == 'windows':
             programs.update(('as', 'ld', 'ar', 'nm', 'objcopy', 'objdump',
                              'ranlib', 'strip', 'windres', 'dlltool'))
             return p.name.lower() in {s+'.exe' for s in programs} or p.suffix.lower()=='.dll'
         return p.name in programs
+    if platform == 'linux-static' and p.parts[0]=='libexec':
+        # The installed maintenance scripts are specific to the builder.
+        return p.name in {'cc1','collect2'}
+    if platform == 'linux-static' and p.parts[0]=='sysroot':
+        return p.parts[1:3] in {('usr','include'),('usr','lib')}
     if p.parts[0] not in {'lib', 'libexec', 'include', 'lib64', 'notices',
-                          'x86_64-w64-mingw32'}:
+                          'x86_64-w64-mingw32', 'aarch64-w64-mingw32'}:
         return False
     if 'c++' in p.parts or p.suffix in {'.la', '.pyc', '.gch'}:
         return False
@@ -56,6 +63,13 @@ def pack(prefix, platform):
         add(struct.pack('<I',0))
     driver = 'bin/gcc.exe' if windows else 'bin/gcc'
     required = [driver] + (['bin/as.exe','bin/ld.exe'] if windows else [])
+    if platform == 'linux-static':
+        required.extend(['bin/as','bin/ld','sysroot/usr/include/stdio.h',
+                         'sysroot/usr/include/stdlib.h','sysroot/usr/lib/crtn.o',
+                         'sysroot/usr/lib/crt1.o','sysroot/usr/lib/crti.o',
+                         'sysroot/usr/lib/libm.a','sysroot/usr/lib/libc.a'])
+        if not any(x.endswith('/libgcc.a') for x in seen):
+            raise SystemExit('Missing target libgcc.a')
     if not all(p in seen for p in required) or not any(
             x.endswith('/cc1.exe' if windows else '/cc1') for x in seen):
         raise SystemExit('Incomplete toolchain. Check GCC, cc1 and binutils paths.')
@@ -64,6 +78,6 @@ def pack(prefix, platform):
     print(f'{count} files, {total:,} bytes -> {Path("bundle.dat").stat().st_size:,} bytes. Cache ID {stamp}')
 
 if __name__ == '__main__':
-    if len(sys.argv)!=3 or sys.argv[2] not in ('windows','macos','linux'):
-        raise SystemExit('Usage: pack.py PREFIX windows|macos|linux')
+    if len(sys.argv)!=3 or sys.argv[2] not in ('windows','macos','linux','linux-static'):
+        raise SystemExit('Usage: pack.py PREFIX windows|macos|linux|linux-static')
     pack(sys.argv[1], sys.argv[2])

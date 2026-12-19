@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts from verified upstream archives inside the Linux build container.
+# Linux -> Windows ARM64 bootstrap, then Windows ARM64 -> Windows ARM64 GCC.
+set -euo pipefail
+export LC_ALL=C
+[[ $ARCH == aarch64-w64-mingw32 && $PREFIX == /w64devkit ]]
+build=$(gcc -dumpmachine)
+jobs=$(nproc)
+if (( jobs > 4 )); then jobs=4; fi
+export MAKEINFO=true
+stage() {
+    echo "==> $1"
+    mkdir -p "/$1"
+    cd "/$1"
+}
+build_install() {
+    make -j"$jobs" MAKEINFO=true "$@"
+    make MAKEINFO=true "$@" install
+}
+binflags=(--build="$build" --target="$ARCH" --disable-nls --disable-multilib
+          --disable-werror --with-static-standard-libraries --without-zstd)
+gccflags=(--build="$build" --target="$ARCH" --disable-bootstrap --disable-multilib
+          --enable-static --disable-shared --enable-threads=win32
+          --enable-version-specific-runtime-libs --enable-checking=release
+          --disable-nls --disable-werror --disable-lto --disable-libgomp
+          --disable-libstdcxx-pch --disable-libquadmath --disable-libsanitizer
+          --disable-libitm --disable-libssp --disable-libcc1 --without-isl --without-zstd
+          CFLAGS=-O2 CXXFLAGS=-O2 CFLAGS_FOR_TARGET=-O2 CXXFLAGS_FOR_TARGET=-O2
+          LDFLAGS_FOR_TARGET=-s)
+hostflags=(--build="$build" --host="$ARCH" --enable-static --disable-shared)
+
+# Backport GCC r17-825 (Evgeny Karpov, 3d17fa457242e0ca1a304c8fc953f778dcfe02c7).
+# Restore GCC's default constructor priorities on AArch64 COFF. Recent MinGW
+# startup code relies on this. Make the change before building either GCC.
+coff=/dl/gcc/gcc/config/aarch64/aarch64-coff.h
+if grep -Eq '^#define[[:space:]]+SUPPORTS_INIT_PRIORITY[[:space:]]+0$' "$coff"; then
+    sed -i -E '/^#undef[[:space:]]+SUPPORTS_INIT_PRIORITY$/d;
+               /^#define[[:space:]]+SUPPORTS_INIT_PRIORITY[[:space:]]+0$/d' "$coff"
+fi
+
+stage x-binutils
+/dl/binutils/configure "${binflags[@]}" --prefix=/bootstrap --with-sysroot=/bootstrap
+build_install
+
+# Use the MinGW-w64 UCRT headers and import libraries for AArch64 only.
+# Keep the bootstrap compiler, its C++ headers and its Linux binaries out of PREFIX.
+stage headers
+/dl/mingw/mingw-w64-headers/configure --build="$build" --host="$ARCH" \
+    --prefix="$PREFIX" --with-default-msvcrt=ucrt
+build_install
+cp -a "$PREFIX/include" /bootstrap/
+ln -s . /bootstrap/mingw
+test -s /bootstrap/include/windows.h
+
+stage x-gcc
+/dl/gcc/configure "${gccflags[@]}" --prefix=/bootstrap --with-sysroot=/bootstrap \
+    --with-native-system-header-dir=/include --enable-languages=c,c++ LDFLAGS=-s
+make -j"$jobs" MAKEINFO=true all-gcc
+make MAKEINFO=true install-gcc
+[[ $("$ARCH-gcc" -dumpmachine) == "$ARCH" ]]
+printf '%s\n' '__attribute__((constructor(200))) static void init(void) {}' | \
+    "$ARCH-gcc" -x c -c -o priority.o -
+
+stage crt
+/dl/mingw/mingw-w64-crt/configure --build="$build" --host="$ARCH" --prefix="$PREFIX" \
+    --with-default-msvcrt=ucrt --disable-dependency-tracking --disable-lib32 \
+    --disable-lib64 --disable-libarm32 --enable-libarm64 CFLAGS=-O2
+build_install
+# Some configurations use an architecture-specific library directory.
+if [[ ! -s "$PREFIX/lib/crt2.o" && -s "$PREFIX/libarm64/crt2.o" ]]; then
+    mkdir -p "$PREFIX/lib"
+    cp -a "$PREFIX/libarm64/." "$PREFIX/lib/"
+fi
+for file in crt2.o libkernel32.a libmsvcrt.a libmingw32.a; do test -s "$PREFIX/lib/$file"; done
+mkdir -p /bootstrap/lib
+cp -a "$PREFIX/lib/." /bootstrap/lib/
+
+stage x-gcc
+build_install
+# Catch missing CRT, static C++ support, or wrong architecture before building GCC again.
+printf '%s\n' '#include <windows.h>' '#include <filesystem>' \
+    'static_assert(sizeof(void*) == 8);' '#ifndef __aarch64__' '#error Wrong target' '#endif' \
+    'int main(){return std::filesystem::exists(L".") ? 0 : 1;}' > test.cc
+"$ARCH-g++" -std=c++17 -static -s test.cc -o test.exe
+"$ARCH-objdump" -f test.exe
+cd /
+rm -rf /x-gcc /x-binutils /crt
+
+# Build the Windows-hosted assembler and linker. Give all tools the same UTF-8
+# manifest so Greek source paths survive the compiler, assembler and linker.
+stage binutils
+"$ARCH-windres" /dl/gcc/gcc/config/i386/utf8-mingw32.rc utf8-manifest.o
+ldflags="-static -s -Wl,/binutils/utf8-manifest.o"
+/dl/binutils/configure "${binflags[@]}" --host="$ARCH" --prefix="$PREFIX" \
+    --with-sysroot="$PREFIX" CFLAGS=-O2 LDFLAGS="$ldflags"
+build_install tooldir="$PREFIX"
+test -s "$PREFIX/bin/as.exe"
+test -s "$PREFIX/bin/ld.exe"
+
+stage gmp
+/dl/gmp/configure "${hostflags[@]}" --prefix=/deps --disable-assembly \
+    CC="$ARCH-gcc" CFLAGS="-O2 -std=gnu17"
+build_install
+stage mpfr
+/dl/mpfr/configure "${hostflags[@]}" --prefix=/deps --with-gmp=/deps CC="$ARCH-gcc" CFLAGS=-O2
+build_install
+stage mpc
+/dl/mpc/configure "${hostflags[@]}" --prefix=/deps --with-gmp=/deps --with-mpfr=/deps \
+    CC="$ARCH-gcc" CFLAGS=-O2
+build_install
+stage zlib
+/dl/binutils/zlib/configure --build="$build" --host="$ARCH" CC="$ARCH-gcc" CFLAGS=-O2
+make -j"$jobs" libz.a
+cp libz.a /deps/lib/
+cp /dl/binutils/zlib/{zlib.h,zconf.h} /deps/include/
+
+(cd /launcher-check && sh launcher-windows.sh /tmp/launcher-check.exe)
+stage gcc
+/dl/gcc/configure "${gccflags[@]}" --host="$ARCH" --prefix="$PREFIX" \
+    --with-sysroot="$PREFIX" --with-native-system-header-dir=/include \
+    --with-gmp=/deps --with-mpfr=/deps --with-mpc=/deps --enable-languages=c \
+    --disable-win32-registry --disable-win32-utf8-manifest \
+    CC="$ARCH-gcc" CXX="$ARCH-g++" CC_FOR_TARGET="$ARCH-gcc" LDFLAGS="$ldflags"
+build_install
+test -s "$PREFIX/bin/gcc.exe"
+test -s "$PREFIX/lib/gcc/$ARCH/16.2.0/libgcc.a"
+test -s "$PREFIX/libexec/gcc/$ARCH/16.2.0/cc1.exe"

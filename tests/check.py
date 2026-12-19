@@ -13,6 +13,18 @@ exe = Path(sys.argv[1]).resolve(strict=True)
 expected = sys.argv[2]
 win = sys.platform=='win32'
 mac = sys.platform=='darwin'
+portable = sys.platform.startswith('linux') and len(sys.argv)>3
+if portable:
+    from linux_elf import check_static
+    linux_arch = sys.argv[3]
+    cpu = {'amd64':'x86_64', 'arm64':'aarch64'}[linux_arch]
+    assert cpu == platform.machine(), platform.machine()
+    check_static(exe, linux_arch)
+if win:
+    from windows_pe import TARGETS, require_machine
+    win_arch = sys.argv[3] if len(sys.argv)>3 else (
+        'arm64' if platform.machine().lower() in ('aarch64','arm64') else 'x64')
+    require_machine(exe, win_arch)
 with tempfile.TemporaryDirectory(prefix='gcc-one-test-') as tmp:
     work = Path(tmp).resolve()
     env = os.environ.copy()
@@ -25,8 +37,8 @@ with tempfile.TemporaryDirectory(prefix='gcc-one-test-') as tmp:
         env['PATH']=os.pathsep.join(map(str,[system/'System32',system]))
     else:
         env['HOME']=str(work/'Profile with spaces')
-        env['PATH']='/usr/bin:/bin:/usr/sbin:/sbin'
-    dest = work/'Compiler with spaces'/('gcc.exe' if win else 'gcc')
+        env['PATH']='/nonexistent' if portable else '/usr/bin:/bin:/usr/sbin:/sbin'
+    dest = work/'Compiler with spaces'/(exe.name if win else 'gcc')
     dest.parent.mkdir()
     shutil.copy2(exe,dest)
     def run(*args, expected_return=0, program=dest):
@@ -48,17 +60,37 @@ with tempfile.TemporaryDirectory(prefix='gcc-one-test-') as tmp:
     print('GCC',version,'target',target,'cache',root,flush=True)
     assert version==expected,version
     if win:
-        assert target=='x86_64-w64-mingw32',target
+        if target != TARGETS[win_arch][0]:
+            raise RuntimeError(f'Expected {TARGETS[win_arch][0]}, got {target}')
+        require_machine(root/'bin/gcc.exe', win_arch)
+        for binary in root.rglob('*.exe'):
+            require_machine(binary, win_arch)
+        for binary in root.rglob('*.dll'):
+            require_machine(binary, win_arch)
     if mac:
         arch = 'aarch64' if platform.machine()=='arm64' else 'x86_64'
         assert target.startswith(arch+'-apple-darwin'),target
-    helpers=['cc1']+(['as','ld'] if win else [])
+    if portable:
+        assert target.startswith(cpu+'-') and target.endswith('-linux-musl'), target
+        assert Path(run('-print-sysroot')).resolve()==root/'sysroot'
+        for part in ('libc.a','crt1.o','crti.o','crtn.o','libm.a'):
+            path=Path(run('-print-file-name='+part)).resolve(strict=True)
+            assert root/'sysroot' in path.parents, path
+        for part in ('bin/gcc','bin/as','bin/ld'):
+            check_static(root/part, linux_arch)
+        for directory in (root/'bin',root/'libexec'):
+            for binary in directory.rglob('*'):
+                if binary.is_file() and os.access(binary,os.X_OK):
+                    check_static(binary, linux_arch)
+    helpers=['cc1']+(['as','ld'] if win or portable else [])
     for helper in helpers:
         path=Path(run('-print-prog-name='+helper))
         if win and not path.is_file():
             path=path.with_suffix('.exe')
         assert root in path.resolve(strict=True).parents, (helper,path)
-    if not sys.platform.startswith('linux'):
+        if win:
+            require_machine(path, win_arch)
+    if portable or not sys.platform.startswith('linux'):
         library=Path(run('-print-libgcc-file-name'))
         assert root in library.resolve(strict=True).parents,library
     (work/'το πρόγραμμα.c').write_text("""
@@ -78,9 +110,20 @@ int main(void) {
 """,encoding='utf-8')
     (work/'second.c').write_text('int answer(void){return 6*7;}\n')
     program=work/('my hello.exe' if win else 'my hello')
-    run('-O2','-Wall','-Werror','-std=c17','-c','το πρόγραμμα.c','-o','first file.o')
-    run('-O2','first file.o','second.c','-o',str(program))
-    assert run(program=program)=='native GCC 42'
+    run('-O2','-Wall','-Werror','-std=c17','-finput-charset=UTF-8',
+        '-c','το πρόγραμμα.c','-o','first file.o')
+    run('-O2','first file.o','second.c','-o',str(program),'-lm')
+    if portable:
+        check_static(program, linux_arch)
+        run('-E','το πρόγραμμα.c','-o','demo.i')
+        run('-S','demo.i','-o','demo.s')
+        assert (work/'demo.s').stat().st_size>0
+        print('Checked static ELF tools, assembly output and executable with an empty tool PATH.')
+    if win:
+        require_machine(program, win_arch)
+        print(f'Checked {win_arch} PE headers on the launcher, tools and generated program.')
+    if run(program=program) != 'native GCC 42':
+        raise RuntimeError('Unexpected output from the compiled test program')
     (work/'bad.c').write_text('#error expected_failure\n')
     run('-c','bad.c',expected_return=1)
     assert not (work/'bad.o').exists()

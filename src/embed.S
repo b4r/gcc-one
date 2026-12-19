@@ -19,6 +19,6 @@ bundle_begin:
 .incbin "bundle.dat"
 bundle_end:
 #ifdef __linux__
-.section .note.GNU-stack,"",@progbits
+.section .note.GNU-stack,"",%progbits
 #endif
 #endif

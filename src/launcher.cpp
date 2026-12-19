@@ -214,6 +214,26 @@ int main(int argc, char** argv) try {
         args.push_back(sdk.data());
     }
 #endif
+#if defined(__linux__) && defined(GCC_ONE_PORTABLE_LINUX)
+    // Keep host binutils and libc out of the default search paths.
+    std::string tools="-B"+(root/"bin").string()+"/";
+    std::string sysroot="--sysroot="+(root/"sysroot").string();
+    std::string libs="-B"+(root/"sysroot/usr/lib").string()+"/";
+    std::string link="-static";
+    bool bundled=true, useStatic=true;
+    for (int i=1;i<argc;++i) {
+        const std::string arg(argv[i]);
+        if (arg=="--sysroot" || arg.rfind("--sysroot=",0)==0) bundled=false;
+        if (arg=="-static" || arg=="-static-pie" || arg=="-pie" ||
+            arg=="-shared" || arg=="-r") useStatic=false;
+    }
+    args.push_back(tools.data());
+    if (bundled) {
+        args.push_back(sysroot.data());
+        args.push_back(libs.data());
+        if (useStatic) args.push_back(link.data());
+    }
+#endif
     args.insert(args.end(),argv+1,argv+argc);
     args.push_back(nullptr);
     execv(driver.c_str(),args.data());

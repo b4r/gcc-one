@@ -22,7 +22,7 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export SDKROOT
 export CC=/usr/bin/clang CXX=/usr/bin/clang++ CONFIG_SHELL=/bin/bash
-export CFLAGS='-O2 -g0 -std=gnu17' CXXFLAGS='-O2 -g0 -std=gnu++17'
+export CFLAGS='-O2 -g0 -std=gnu17' CXXFLAGS='-O2 -g0'
 jobs=$(sysctl -n hw.ncpu)
 if [[ "$jobs" -gt 3 ]]; then jobs=3; fi
 if command -v gmake >/dev/null; then makecmd=$(command -v gmake); else makecmd=/usr/bin/make; fi

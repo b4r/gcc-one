@@ -1,0 +1,20 @@
+# Append to the narrowed upstream 'cross' stage. Build the launcher with the
+# bootstrap C++ compiler, which runs on Linux and emits native Windows code.
+WORKDIR /one
+COPY src/gcc-one/ /one/
+RUN mkdir -p /out "$PREFIX/notices"
+RUN set -eu; for pkg in gcc mingw binutils gmp mpc mpfr; do \
+        mkdir -p "$PREFIX/notices/$pkg"; \
+        find "/dl/$pkg" -maxdepth 1 -type f \( -iname 'copying*' -o -iname 'license*' -o -iname 'disclaimer*' \) \
+            -exec cp '{}' "$PREFIX/notices/$pkg/" ';'; \
+    done; \
+    cp /dl/binutils/zlib/README "$PREFIX/notices/zlib-README"; \
+    python3 pack.py "$PREFIX" windows; \
+    "$ARCH-g++" -std=c++17 -Os -static -s -municode -I/deps/include \
+       launcher.cpp embed.S /deps/lib/libz.a /binutils/utf8-manifest.o -o /out/gcc.exe; \
+    "$ARCH-objdump" -p /out/gcc.exe | grep 'DLL Name'; \
+    test -s /out/gcc.exe
+FROM scratch AS export-one
+COPY --from=cross /out/gcc.exe /gcc.exe
+COPY --from=dl-cross /dl/*.tar.* /sources/
+COPY --from=dl-quilt /dl/*.tar.* /sources/

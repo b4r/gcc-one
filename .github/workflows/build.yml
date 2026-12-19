@@ -1,0 +1,117 @@
+name: Build portable GCC 16.2.0
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target builds
+        type: choice
+        default: all
+        options: [all, windows, macos]
+      keep_sources:
+        description: Save matching sources and scripts as separate artifacts
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-win:
+    name: Build Windows x64 on Linux
+    if: inputs.platform != 'macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash ci/windows.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: untested-windows
+          path: |
+            dist/gcc.exe
+            dist/gcc.exe.sha256
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - if: inputs.keep_sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-windows
+          path: dist/sources-windows/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  check-win:
+    needs: build-win
+    name: Verify native Windows C compilation
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: untested-windows
+          path: dist
+      - name: Validate and run outside the build environment
+        shell: pwsh
+        run: |
+          $expected = ((Get-Content dist/gcc.exe.sha256 -Raw) -split '\s+')[0]
+          if ((Get-FileHash dist/gcc.exe -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Mismatched executable checksum'
+          }
+          python -X utf8 tests/check.py dist/gcc.exe 16.2.0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gcc-16.2.0-windows-x64
+          path: |
+            dist/gcc.exe
+            dist/gcc.exe.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  mac:
+    name: Build and verify macOS (${{ matrix.arch }})
+    if: inputs.platform != 'windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check CPU and build from source
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bash ci/macos.sh
+      - name: Verify compilation and linking
+        run: python3 tests/check.py dist/gcc-macos-${{ matrix.arch }} 16.2.0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gcc-16.2.0-macos-${{ matrix.arch }}
+          path: |
+            dist/gcc-macos-${{ matrix.arch }}
+            dist/gcc-macos-${{ matrix.arch }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - if: inputs.keep_sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-macos-${{ matrix.arch }}
+          path: dist/sources-macos-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

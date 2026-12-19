@@ -48,9 +48,11 @@ def pack(prefix, platform):
             if not path.resolve(strict=True).is_relative_to(root) or not path.is_file():
                 raise ValueError(f'not an internal regular file: {path}')
             name = p.as_posix()
-            if any(ch in name for ch in '\\:\x00') or name.casefold() in seen:
+            # Linux UAPI has case-distinct names such as xt_DSCP.h and xt_dscp.h.
+            key = name if platform == 'linux-static' else name.casefold()
+            if any(ch in name for ch in '\\:\x00') or key in seen:
                 raise ValueError(f'unsafe or duplicate entry: {name}')
-            seen.add(name.casefold())
+            seen.add(key)
             data = path.read_bytes()
             block = zlib.compress(data, 9)
             encoded = name.encode('utf-8')

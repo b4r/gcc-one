@@ -15,7 +15,10 @@ win = sys.platform=='win32'
 mac = sys.platform=='darwin'
 portable = sys.platform.startswith('linux') and len(sys.argv)>3
 if portable:
-    from linux_elf import check_static
+    from linux_elf import check_glibc, check_static
+    if len(sys.argv)!=5 or sys.argv[4] not in ('glibc','musl'):
+        raise SystemExit('Specify executable, GCC version, amd64|arm64 and glibc|musl')
+    libc = sys.argv[4]
     linux_arch = sys.argv[3]
     cpu = {'amd64':'x86_64', 'arm64':'aarch64'}[linux_arch]
     assert cpu == platform.machine(), platform.machine()
@@ -71,7 +74,13 @@ with tempfile.TemporaryDirectory(prefix='gcc-one-test-') as tmp:
         arch = 'aarch64' if platform.machine()=='arm64' else 'x86_64'
         assert target.startswith(arch+'-apple-darwin'),target
     if portable:
-        assert target.startswith(cpu+'-') and target.endswith('-linux-musl'), target
+        suffix = '-linux-gnu' if libc=='glibc' else '-linux-musl'
+        assert target.startswith(cpu+'-') and target.endswith(suffix), target
+        (work/'headers.c').write_text('#include <stdio.h>\n#include <errno.h>\n')
+        macros = run('-E','-dM','headers.c')
+        assert ('#define __GLIBC__ ' in macros)==(libc=='glibc'), 'Unexpected libc headers'
+        if libc=='glibc':
+            assert (root/'sysroot/usr/include/gnu/libc-version.h').is_file()
         assert Path(run('-print-sysroot')).resolve()==root/'sysroot'
         for part in ('libc.a','crt1.o','crti.o','crtn.o','libm.a'):
             path=Path(run('-print-file-name='+part)).resolve(strict=True)
@@ -114,11 +123,18 @@ int main(void) {
         '-c','το πρόγραμμα.c','-o','first file.o')
     run('-O2','first file.o','second.c','-o',str(program),'-lm')
     if portable:
-        check_static(program, linux_arch)
+        if libc=='glibc':
+            check_glibc(program, linux_arch)
+            static = work/'static output'
+            run('-static','first file.o','second.c','-o',str(static),'-lm')
+            check_static(static, linux_arch)
+            assert run(program=static)=='native GCC 42'
+        else:
+            check_static(program, linux_arch)
         run('-E','το πρόγραμμα.c','-o','demo.i')
         run('-S','demo.i','-o','demo.s')
         assert (work/'demo.s').stat().st_size>0
-        print('Checked static ELF tools, assembly output and executable with an empty tool PATH.')
+        print(f'Checked static ELF tools, {libc} headers, assembly and output linkage with an empty tool PATH.')
     if win:
         require_machine(program, win_arch)
         print(f'Checked {win_arch} PE headers on the launcher, tools and generated program.')
@@ -130,5 +146,8 @@ int main(void) {
     assert marker==(root/'.complete').stat().st_mtime_ns
     shutil.rmtree(root)
     assert Path(run('--print-bundle-dir')).resolve()==root
+    if portable:
+        shutil.rmtree(root)
+        assert run(program=program)=='native GCC 42', 'Output still depends on the compiler cache'
     print('Passed cold and warm runs, concurrent extraction, relocation, Unicode,')
     print('C compilation, native linking, execution, error status and cache recreation.')

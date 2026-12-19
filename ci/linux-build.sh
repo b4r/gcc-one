@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
-# Run only inside the fresh Alpine container created by ci/linux.sh.
+# Run only inside the fresh Linux container created by ci/linux.sh.
 set -euo pipefail
 export LC_ALL=C CONFIG_SHELL=/bin/bash MAKEINFO=true
 arch=$1
+libc=$2
+name=gcc-linux-$libc-$arch
 case "$arch:$(uname -m)" in
     amd64:x86_64|arm64:aarch64) ;;
     *) echo "Unexpected container architecture" >&2; exit 2 ;;
 esac
 target=$(gcc -dumpmachine)
-[[ $target == "$(uname -m)"-*-linux-musl ]]
+packages=(binutils gcc gmp mpfr mpc)
+launcher_flags=(-DGCC_ONE_PORTABLE_LINUX)
+case "$libc" in
+    glibc)
+        [[ $target == "$(uname -m)"-linux-gnu ]]
+        launcher_flags+=(-DGCC_ONE_GLIBC)
+        pie=--enable-default-pie
+        ;;
+    musl)
+        [[ $target == "$(uname -m)"-*-linux-musl ]]
+        packages+=(musl)
+        pie=--disable-default-pie
+        ;;
+    *) exit 2 ;;
+esac
 jobs=$(nproc)
 if ((jobs > 4)); then jobs=4; fi
 prefix=/work/bundle
 mkdir -p "$prefix" /work/src
 (cd /sources && sha256sum -c checksums.txt)
-for pkg in musl binutils gcc gmp mpfr mpc; do
+for pkg in "${packages[@]}"; do
     mkdir -p "/work/src/$pkg"
     tar -xf /sources/"$pkg"-*.tar.* -C "/work/src/$pkg" --strip-components=1
     mkdir -p "$prefix/notices/$pkg"
@@ -27,12 +43,15 @@ stage() {
     mkdir "/work/$1"
     cd "/work/$1"
 }
-# The installed compiler targets this particular musl, even on a glibc system.
-stage musl
-CC=gcc CFLAGS="-O2 -g0 -std=gnu17 -fno-stack-protector" \
-    /work/src/musl/configure --prefix=/usr --disable-shared --disable-wrapper
-make -j"$jobs"
-make DESTDIR="$prefix/sysroot" install
+stage "$libc"
+if [[ $libc == glibc ]]; then
+    python3 /recipe/glibc-sysroot.py "$prefix" "$target"
+else
+    CC=gcc CFLAGS="-O2 -g0 -std=gnu17 -fno-stack-protector" \
+        /work/src/musl/configure --prefix=/usr --disable-shared --disable-wrapper
+    make -j"$jobs"
+    make DESTDIR="$prefix/sysroot" install
+fi
 test -s "$prefix/sysroot/usr/lib/libc.a"
 test -s "$prefix/sysroot/usr/include/stdio.h"
 
@@ -78,7 +97,7 @@ export CFLAGS_FOR_TARGET='-O2 -g0 -std=gnu23'
 /work/src/gcc/configure "${common[@]}" --prefix="$prefix" --target="$target" \
     --with-sysroot="$prefix/sysroot" --with-native-system-header-dir=/usr/include \
     --enable-languages=c --disable-bootstrap --disable-multilib --disable-werror \
-    --disable-host-pie --disable-default-pie --disable-plugin --disable-lto \
+    --disable-host-pie "$pie" --disable-multiarch --disable-plugin --disable-lto \
     --disable-libsanitizer --disable-libquadmath --disable-libgomp --disable-libssp \
     --disable-libitm --disable-libcc1 --disable-libstdcxx-pch --disable-fixincludes \
     --without-isl --without-zstd --enable-checking=release
@@ -86,16 +105,18 @@ make -j"$jobs" MAKEINFO=true all-gcc
 echo '==> target libgcc'
 make -j"$jobs" MAKEINFO=true all-target-libgcc
 make MAKEINFO=true install-gcc install-target-libgcc
-test -s "$prefix/lib/gcc/$target/16.2.0/libgcc.a"
+# GCC can canonicalize the vendor field of a native Debian triple.
+installed_target=$("$prefix/bin/gcc" -dumpmachine)
+test -s "$prefix/lib/gcc/$installed_target/16.2.0/libgcc.a"
 stage pack
 # Only strip host executables. Preserve target startup objects and archives.
 while IFS= read -r -d '' exe; do
     if readelf -h "$exe" >/dev/null 2>&1; then strip --strip-unneeded "$exe"; fi
 done < <(find "$prefix/bin" "$prefix/libexec" -type f -perm /111 -print0)
 python3 /launcher/pack.py "$prefix" linux-static
-g++ -std=c++17 -DGCC_ONE_PORTABLE_LINUX -Os -static -no-pie -s \
+g++ -std=c++17 "${launcher_flags[@]}" -Os -static -no-pie -s \
     -I. -I/work/src/binutils/zlib /launcher/launcher.cpp /launcher/embed.S \
-    /work/libz.a -o "/out/gcc-linux-$arch"
+    /work/libz.a -o "/out/$name"
 
 # Prove that a fresh compiler can link a C program without even a host /usr.
 # This directory is disposable and contains no shell or build dependencies.
@@ -103,9 +124,20 @@ echo '==> compiling inside an empty root directory'
 jail=/work/isolated
 mkdir -p "$jail"/{dev,tmp,home}
 touch "$jail/dev/null"
-cp "/out/gcc-linux-$arch" "$jail/gcc"
+cp "/out/$name" "$jail/gcc"
 printf '%s\n' '#include <stdio.h>' 'int main(void) { return puts("isolated C") < 0; }' > "$jail/hello.c"
 chroot_bin=$(command -v chroot)
-env -i HOME=/home PATH=/nonexistent "$chroot_bin" "$jail" /gcc -std=c17 /hello.c -o /hello
+# Both targets must compile and run a static program in isolation. Also
+# link the glibc default here and run it using Debian's normal runtime.
+compile_isolated() {
+    env -i HOME=/home PATH=/nonexistent "$chroot_bin" "$jail" /gcc -std=c17 /hello.c "$@"
+}
+if [[ $libc == glibc ]]; then
+    compile_isolated -o /dynamic
+    test "$("$jail/dynamic")" = "isolated C"
+    compile_isolated -static -o /hello
+else
+    compile_isolated -o /hello
+fi
 test "$(env -i "$chroot_bin" "$jail" /hello)" = "isolated C"
 echo '==> isolated C program passed'

@@ -4,7 +4,7 @@ import struct
 import subprocess
 
 
-def check_static(binary, arch):
+def inspect_elf(binary, arch):
     binary = Path(binary)
     with binary.open('rb') as f:
         header = f.read(64)
@@ -15,5 +15,20 @@ def check_static(binary, arch):
         raise ValueError(f'Expected a {arch} executable at {binary}')
     info = subprocess.check_output(['readelf', '-W', '-l', '-d', str(binary)],
                                    text=True, env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+    return info
+
+
+def check_glibc(binary, arch):
+    info = inspect_elf(binary, arch)
+    loader = {'amd64': '/lib64/ld-linux-x86-64.so.2',
+              'arm64': '/lib/ld-linux-aarch64.so.1'}[arch]
+    if f'program interpreter: {loader}]' not in info or '[libc.so.6]' not in info:
+        raise ValueError(f'Expected system glibc linkage in {binary}')
+    if '(RPATH)' in info or '(RUNPATH)' in info:
+        raise ValueError(f'Unexpected runtime search path in {binary}')
+
+
+def check_static(binary, arch):
+    info = inspect_elf(binary, arch)
     if 'INTERP' in info or '(NEEDED)' in info:
         raise ValueError(f'Found an external runtime dependency in {binary}')

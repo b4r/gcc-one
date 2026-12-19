@@ -220,7 +220,14 @@ int main(int argc, char** argv) try {
     std::string sysroot="--sysroot="+(root/"sysroot").string();
     std::string libs="-B"+(root/"sysroot/usr/lib").string()+"/";
     std::string link="-static";
-    bool bundled=true, useStatic=true;
+    // A glibc program uses the normal system loader by default. The
+    // launcher and compiler tools remain static in both distributions.
+#ifdef GCC_ONE_GLIBC
+    bool useStatic=false;
+#else
+    bool useStatic=true;
+#endif
+    bool bundled=true;
     for (int i=1;i<argc;++i) {
         const std::string arg(argv[i]);
         if (arg=="--sysroot" || arg.rfind("--sysroot=",0)==0) bundled=false;

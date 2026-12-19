@@ -1,0 +1,95 @@
+name: Build and verify Windows
+on:
+  workflow_call:
+    inputs:
+      arch:
+        type: string
+        required: true
+      keep_sources:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  BINARY: ${{ inputs.arch == 'arm64' && 'gcc-windows-arm64.exe' || 'gcc.exe' }}
+
+jobs:
+  build:
+    name: Compile on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build compiler and bundle
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: bash ci/windows.sh "$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: untested-windows-${{ inputs.arch }}
+          path: |
+            dist/${{ env.BINARY }}
+            dist/${{ env.BINARY }}.sha256
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      # Both architectures use identical upstream archives. Keep just one
+      # copy on tags and validate the ARM64 input hashes against it.
+      - if: (github.event_name == 'push' && inputs.arch == 'x64') || (github.event_name == 'workflow_dispatch' && inputs.keep_sources)
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-windows-${{ inputs.arch }}
+          path: dist/sources-windows-${{ inputs.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}
+      - if: github.event_name == 'push' && inputs.arch == 'arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-windows-arm64
+          path: |
+            dist/sources-windows-arm64/Dockerfile
+            dist/sources-windows-arm64/checksums.txt
+            dist/sources-windows-arm64/build-scripts.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  check:
+    name: Check native compiler and generated program
+    needs: build
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: untested-windows-${{ inputs.arch }}
+          path: dist
+      - name: Verify checksum, machine types, target, compilation and execution
+        shell: pwsh
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:ARCH) { throw "Unexpected runner CPU $env:RUNNER_ARCH" }
+          $exe = Join-Path dist $env:BINARY
+          $expected = ((Get-Content "$exe.sha256" -Raw) -split '\s+')[0]
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Mismatched executable checksum'
+          }
+          python -X utf8 tests/check.py $exe 16.2.0 $env:ARCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gcc-16.2.0-windows-${{ inputs.arch }}
+          path: |
+            dist/${{ env.BINARY }}
+            dist/${{ env.BINARY }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}

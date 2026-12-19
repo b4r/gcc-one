@@ -1,12 +1,15 @@
 name: Build portable GCC 16.2.0
 on:
+  # Push one new version tag at a time. Branch updates do not start a build.
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
       platform:
         description: Target builds
         type: choice
         default: all
-        options: [all, windows, macos]
+        options: [all, windows, windows-x64, windows-arm64, macos, macos-arm64, macos-x86_64, linux, linux-amd64, linux-arm64, musl, musl-amd64, musl-arm64, linux-all]
       keep_sources:
         description: Save matching sources and scripts as separate artifacts
         type: boolean
@@ -16,77 +19,42 @@ permissions:
   contents: read
 
 jobs:
-  build-win:
-    name: Build Windows x64 on Linux
-    if: inputs.platform != 'macos'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: bash ci/windows.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: untested-windows
-          path: |
-            dist/gcc.exe
-            dist/gcc.exe.sha256
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - if: inputs.keep_sources
-        uses: actions/upload-artifact@v7
-        with:
-          name: sources-windows
-          path: dist/sources-windows/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  check-win:
-    needs: build-win
-    name: Verify native Windows C compilation
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: untested-windows
-          path: dist
-      - name: Validate and run outside the build environment
-        shell: pwsh
-        run: |
-          $expected = ((Get-Content dist/gcc.exe.sha256 -Raw) -split '\s+')[0]
-          if ((Get-FileHash dist/gcc.exe -Algorithm SHA256).Hash -ne $expected) {
-            throw 'Mismatched executable checksum'
-          }
-          python -X utf8 tests/check.py dist/gcc.exe 16.2.0
-      - uses: actions/upload-artifact@v7
-        with:
-          name: gcc-16.2.0-windows-x64
-          path: |
-            dist/gcc.exe
-            dist/gcc.exe.sha256
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-  mac:
-    name: Build and verify macOS (${{ matrix.arch }})
-    if: inputs.platform != 'windows'
+  windows:
+    name: Windows ${{ matrix.arch }}
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || startsWith(inputs.platform, 'windows')))
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
+        arch: [x64, arm64]
+        requested: ["${{ inputs.platform || 'all' }}"]
+        exclude:
+          - requested: windows-arm64
+            arch: x64
+          - requested: windows-x64
             arch: arm64
-          - runner: macos-15-intel
+    uses: ./.github/workflows/windows.yml
+    with:
+      arch: ${{ matrix.arch }}
+      keep_sources: ${{ github.event_name == 'push' || inputs.keep_sources }}
+
+  mac:
+    name: Build and verify macOS (${{ matrix.arch }})
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || startsWith(inputs.platform, 'macos')))
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+        requested: ["${{ inputs.platform || 'all' }}"]
+        exclude:
+          - requested: macos-arm64
             arch: x86_64
-    runs-on: ${{ matrix.runner }}
+          - requested: macos-x86_64
+            arch: arm64
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
@@ -106,12 +74,250 @@ jobs:
             dist/gcc-macos-${{ matrix.arch }}.sha256
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
-      - if: inputs.keep_sources
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}
+      - if: github.event_name == 'workflow_dispatch' && inputs.keep_sources
         uses: actions/upload-artifact@v7
         with:
           name: sources-macos-${{ matrix.arch }}
           path: dist/sources-macos-${{ matrix.arch }}/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}
+      # For releases, Windows x64 already uploaded the identical GNU source tarballs.
+      # Keep the Darwin patch, checksums and scripts from each native build.
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-macos-${{ matrix.arch }}
+          path: |
+            dist/sources-macos-${{ matrix.arch }}/darwin.diff
+            dist/sources-macos-${{ matrix.arch }}/checksums.txt
+            dist/sources-macos-${{ matrix.arch }}/build-scripts.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+
+  linux:
+    name: Build and verify Linux (${{ matrix.libc }}, ${{ matrix.arch }})
+    if: >-
+      (github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || startsWith(inputs.platform, 'linux') || startsWith(inputs.platform, 'musl')))
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+        libc: [glibc, musl]
+        requested: ["${{ inputs.platform || 'all' }}"]
+        # Tag pushes and linux-all select the entire matrix. Single-target
+        # manual runs have no unused runner jobs.
+        exclude:
+          - { requested: linux, libc: musl }
+          - { requested: linux-amd64, libc: musl }
+          - { requested: linux-amd64, arch: arm64 }
+          - { requested: linux-arm64, libc: musl }
+          - { requested: linux-arm64, arch: amd64 }
+          - { requested: musl, libc: glibc }
+          - { requested: musl-amd64, libc: glibc }
+          - { requested: musl-amd64, arch: arm64 }
+          - { requested: musl-arm64, libc: glibc }
+          - { requested: musl-arm64, arch: amd64 }
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check CPU and build from source
+        env:
+          KEEP_SOURCES: ${{ (github.event_name == 'push' || inputs.keep_sources) && 'true' || 'false' }}
+        run: bash ci/linux.sh ${{ matrix.arch }} ${{ matrix.libc }}
+      - name: Verify an isolated, static compiler and the generated program
+        run: python3 tests/check.py dist/gcc-linux-${{ matrix.libc }}-${{ matrix.arch }} 16.2.0 ${{ matrix.arch }} ${{ matrix.libc }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gcc-16.2.0-linux-${{ matrix.libc }}-${{ matrix.arch }}
+          path: |
+            dist/gcc-linux-${{ matrix.libc }}-${{ matrix.arch }}
+            dist/gcc-linux-${{ matrix.libc }}-${{ matrix.arch }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}
+      - if: github.event_name == 'workflow_dispatch' && inputs.keep_sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-linux-${{ matrix.libc }}-${{ matrix.arch }}
+          path: dist/sources-linux-${{ matrix.libc }}-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'push' && 2 || 7 }}
+      # For releases, Windows x64 already uploaded the identical GNU source tarballs.
+      # Keep the libc-specific sources, checksums and scripts from each native build.
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sources-linux-${{ matrix.libc }}-${{ matrix.arch }}
+          path: |
+            dist/sources-linux-${{ matrix.libc }}-${{ matrix.arch }}/${{ matrix.libc == 'glibc' && 'debian/' || 'musl-1.2.6.tar.gz' }}
+            dist/sources-linux-${{ matrix.libc }}-${{ matrix.arch }}/checksums.txt
+            dist/sources-linux-${{ matrix.libc }}-${{ matrix.arch }}/build-scripts.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  release:
+    name: Publish GCC One ${{ github.ref_name }}
+    needs: [windows, mac, linux]
+    if: >-
+      success() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted &&
+      needs.windows.result == 'success' &&
+      needs.mac.result == 'success' && needs.linux.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      # No source checkout or invocation of the downloaded programs in this job.
+      - name: Fetch only the eight tested binaries and their hashes
+        uses: actions/download-artifact@v8
+        with:
+          pattern: gcc-16.2.0-*
+          path: binaries
+      - name: Fetch the source snapshots from this run
+        uses: actions/download-artifact@v8
+        with:
+          pattern: sources-*
+          path: sources
+      - name: Validate binaries and assemble the corresponding source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir assets
+          verify_binary() {
+            local dir="binaries/gcc-16.2.0-$1" name=$2 digest
+            test -s "$dir/$name"
+            test -s "$dir/$name.sha256"
+            digest=$(awk 'NR==1 {print $1}' "$dir/$name.sha256")
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$digest" "$dir/$name" | sha256sum --check -
+            cp "$dir/$name" "assets/$name"
+          }
+          verify_binary windows-x64 gcc.exe
+          verify_binary windows-arm64 gcc-windows-arm64.exe
+          verify_binary macos-arm64 gcc-macos-arm64
+          verify_binary macos-x86_64 gcc-macos-x86_64
+          for libc in glibc musl; do
+            for arch in amd64 arm64; do
+              verify_binary "linux-$libc-$arch" "gcc-linux-$libc-$arch"
+            done
+          done
+
+          # Validate Darwin and Linux manifests against the GNU archives used by Windows.
+          mkdir gcc-one-sources
+          cp -a sources/sources-windows-x64/. gcc-one-sources/
+          cd gcc-one-sources
+          for file in gcc-16.2.0.tar.xz gmp-6.3.0.tar.xz mpfr-4.2.2.tar.xz mpc-1.4.1.tar.xz \
+                      binutils-*.tar.xz mingw-w64-*.tar.bz2 w64devkit.tar.gz Dockerfile build-scripts.tar.gz; do
+            test -s "$file" || { echo "Missing source file $file" >&2; exit 1; }
+          done
+          sha256sum --check --strict checksums.txt
+          d=../sources/sources-windows-arm64
+          for file in Dockerfile checksums.txt build-scripts.tar.gz; do
+            test -s "$d/$file"
+          done
+          # The ARM64 build uses the same archives but no x86 patch queue.
+          sha256sum --check --strict "$d/checksums.txt"
+          cp "$d/checksums.txt" checksums-windows-arm64.txt
+          cp "$d/Dockerfile" Dockerfile.windows-arm64
+          cp "$d/build-scripts.tar.gz" build-scripts-windows-arm64.tar.gz
+          for arch in arm64 x86_64; do
+            d="../sources/sources-macos-$arch"
+            test -s "$d/darwin.diff"
+            test -s "$d/checksums.txt"
+            test -s "$d/build-scripts.tar.gz"
+            if [[ -f darwin.diff ]]; then cmp darwin.diff "$d/darwin.diff"; else cp "$d/darwin.diff" .; fi
+            cp "$d/build-scripts.tar.gz" "build-scripts-macos-$arch.tar.gz"
+            cp "$d/checksums.txt" "checksums-macos-$arch.txt"
+            sha256sum --check --strict "checksums-macos-$arch.txt"
+          done
+          mkdir debian
+          for libc in glibc musl; do
+            for arch in amd64 arm64; do
+              id="linux-$libc-$arch"
+              d="../sources/sources-$id"
+              test -s "$d/checksums.txt"
+              test -s "$d/build-scripts.tar.gz"
+              if [[ "$libc" == glibc ]]; then
+                test -s "$d/debian/packages-$arch.tsv"
+                for pkg in glibc linux; do
+                  compgen -G "$d/debian/${pkg}_*.dsc" >/dev/null
+                  compgen -G "$d/debian/${pkg}_*.orig.tar.*" >/dev/null
+                done
+                # Both runners normally use the same Debian packages. Preserve
+                # distinct versions if an archive update landed between jobs.
+                for path in "$d"/debian/*; do
+                  test -s "$path"
+                  rel="debian/${path##*/}"
+                  grep -Fq "  $rel" "$d/checksums.txt"
+                  if [[ -f "$rel" ]]; then cmp "$rel" "$path"; else cp "$path" "$rel"; fi
+                done
+              else
+                test -s "$d/musl-1.2.6.tar.gz"
+                grep -Fq '  musl-1.2.6.tar.gz' "$d/checksums.txt"
+                if [[ -f musl-1.2.6.tar.gz ]]; then
+                  cmp musl-1.2.6.tar.gz "$d/musl-1.2.6.tar.gz"
+                else
+                  cp "$d/musl-1.2.6.tar.gz" .
+                fi
+              fi
+              cp "$d/build-scripts.tar.gz" "build-scripts-$id.tar.gz"
+              cp "$d/checksums.txt" "checksums-$id.txt"
+              sha256sum --check --strict "checksums-$id.txt"
+            done
+          done
+          cd ..
+          tar -cf assets/gcc-one-sources.tar gcc-one-sources
+          cd assets
+          sha256sum gcc.exe gcc-windows-arm64.exe gcc-macos-arm64 gcc-macos-x86_64 \
+            gcc-linux-{glibc,musl}-{amd64,arm64} gcc-one-sources.tar > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish the existing version tag with all verified assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Tag $tag no longer resolves to the commit that was built." >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          GNU GCC 16.2.0 for C, packaged as one executable per platform.
+          The first launch extracts compiler files to your user cache.
+
+          * Windows x64 — download `gcc.exe`. No separate MinGW installation is required.
+          * Windows ARM64 — download `gcc-windows-arm64.exe`. Set `CC` to its path.
+          * Apple Silicon — download `gcc-macos-arm64`.
+          * Intel Mac — download `gcc-macos-x86_64`.
+          * Linux glibc — `gcc-linux-glibc-amd64` or `gcc-linux-glibc-arm64`.
+          * Linux musl — `gcc-linux-musl-amd64` or `gcc-linux-musl-arm64`.
+
+          On Linux, run `chmod +x` on your download. Choose amd64 for x86-64 or
+          arm64 for AArch64. The glibc build targets Debian 12's glibc 2.36
+          and produces dynamically linked programs by default. Use `-static`
+          for a static program. The musl build links statically by default.
+
+          On macOS 15 or later, install Apple Command Line Tools or Xcode and run
+          `chmod +x gcc-macos-$(uname -m)` after downloading the matching file.
+
+          `SHA256SUMS` covers the executables and `gcc-one-sources.tar`.
+          The latter includes the toolchain sources, patches and build scripts.
+          The Windows binaries are unsigned. Mac executables are ad hoc signed.
+          NOTES
+          printf '\nBuilt from commit %s.\n' "$GITHUB_SHA" >> notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "GCC One $tag (GCC 16.2.0)" --notes-file notes.md \
+            assets/gcc.exe assets/gcc-windows-arm64.exe assets/gcc-macos-arm64 assets/gcc-macos-x86_64 \
+            assets/gcc-linux-{glibc,musl}-{amd64,arm64} assets/gcc-one-sources.tar assets/SHA256SUMS

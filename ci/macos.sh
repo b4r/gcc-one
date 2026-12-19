@@ -63,7 +63,7 @@ cd "$work/obj"
     --enable-languages=c --disable-bootstrap --disable-multilib \
     --disable-nls --disable-werror --disable-lto --without-isl --without-zstd \
     --disable-libsanitizer --disable-libquadmath --disable-libgomp --disable-libssp \
-    --disable-libitm --disable-shared --disable-plugin --enable-checking=release
+    --disable-libitm --enable-shared=libgcc --disable-plugin --enable-checking=release
 "$makecmd" -j"$jobs" MAKEINFO=true all-gcc
 "$makecmd" -j"$jobs" MAKEINFO=true all-target-libgcc
 "$makecmd" MAKEINFO=true install-gcc install-target-libgcc

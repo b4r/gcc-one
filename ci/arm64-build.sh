@@ -70,6 +70,40 @@ if host_case_new not in text or mingw_case_new not in text:
     raise SystemExit('unexpected GCC config.host MinGW host stanza')
 PY
 
+# Windows ARM64 requires ASLR/DYNAMIC_BASE in PE images. GCC's host configure
+# probes -no-pie, which on MinGW emits --disable-dynamicbase via LINK_SPEC and
+# makes the installed gcc.exe fail CreateProcess with Windows error 193.
+# Keep LD_PICFLAG empty for MinGW hosts.
+python3 - <<'PY'
+from pathlib import Path
+path = Path('/dl/gcc/gcc/configure')
+text = path.read_text()
+old = '''if test x$enable_host_pie = xyes; then
+  LD_PICFLAG=-pie
+elif test x$gcc_cv_no_pie = xyes; then
+  LD_PICFLAG=-no-pie
+else
+  LD_PICFLAG=
+fi
+'''
+new = '''if test x$enable_host_pie = xyes; then
+  LD_PICFLAG=-pie
+elif test x$gcc_cv_no_pie = xyes; then
+  case $host in
+    *mingw*) LD_PICFLAG= ;;
+    *) LD_PICFLAG=-no-pie ;;
+  esac
+else
+  LD_PICFLAG=
+fi
+'''
+if old in text:
+    text = text.replace(old, new, 1)
+    path.write_text(text)
+if new not in text:
+    raise SystemExit('unexpected GCC configure LD_PICFLAG logic')
+PY
+
 stage x-binutils
 /dl/binutils/configure "${binflags[@]}" --prefix=/bootstrap --with-sysroot=/bootstrap
 build_install

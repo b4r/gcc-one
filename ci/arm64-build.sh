@@ -182,6 +182,12 @@ cp /dl/binutils/zlib/{zlib.h,zconf.h} /deps/include/
 
 (cd /launcher-check && sh launcher-windows.sh /tmp/launcher-check.exe)
 stage gcc
+# Apply the pinned w64devkit relocatable-driver patches. Without them the
+# Windows-hosted compiler keeps hard-coded /mingw/include paths and cannot find
+# stdio.h in the relocated cache; driver-self-locate lets the driver find its
+# own bin directory.
+patch -d /dl/gcc -p1 --forward --batch < /gcc-patches/driver-self-locate.patch
+patch -d /dl/gcc -p1 --forward --batch < /gcc-patches/relocatable.patch
 /dl/gcc/configure "${gccflags[@]}" --host="$ARCH" --prefix="$PREFIX" \
     --with-sysroot="$PREFIX" --with-native-system-header-dir=/include \
     --with-gmp=/deps --with-mpfr=/deps --with-mpc=/deps --enable-languages=c,c++ \

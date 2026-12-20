@@ -78,6 +78,7 @@ def arm64(text):
 FROM dl-cross AS cross
 ENV ARCH=aarch64-w64-mingw32
 ENV PATH="/bootstrap/bin:${PATH}"
+COPY src/gcc-final/relocatable.patch src/gcc-final/driver-self-locate.patch /gcc-patches/
 COPY src/gcc-one-arm64.sh /arm64-build.sh
 COPY src/gcc-one/ /launcher-check/
 RUN bash /arm64-build.sh

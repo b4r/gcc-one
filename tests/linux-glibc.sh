@@ -25,6 +25,7 @@ cp -rL "$hostlibs/include" "$libs/"
 cp -L "$hostlibs"/crt*.o "$hostlibs"/libgcc*.a "$hostlibs"/libgcc_s.so "$libs/"
 cp -L "$(gcc -print-file-name=libgcc_s.so.1)" "$libs/"
 python3 "$root/ci/glibc-sysroot.py" prefix "$target"
+bash "$root/tests/local-cpp.sh" prefix
 python3 "$root/src/pack.py" prefix linux-static
 g++ -std=c++17 -DGCC_ONE_PORTABLE_LINUX -DGCC_ONE_GLIBC -Wall -Wextra -Werror \
     -I. -static -no-pie "$root/src/launcher.cpp" "$root/src/embed.S" -lz -o gcc-one
@@ -45,13 +46,35 @@ compile() {
 }
 compile -o dynamic
 compile -static -o static
+cat > 'το πρόγραμμα.cpp' <<'CPP'
+#include <iostream>
+#include <vector>
+#include <stdexcept>
+int main() {
+    std::vector<int> n{6, 7};
+    try { if (n[0]*n[1]==42) throw std::runtime_error("C++ = 42"); }
+    catch (const std::exception& e) { std::cout << e.what() << '\n'; return 0; }
+    return 1;
+}
+CPP
+compile_cpp() {
+    PATH=/nonexistent ./gcc-one --c++ -fno-use-linker-plugin -std=c++23 -O2 \
+        'το πρόγραμμα.cpp' "$@"
+}
+compile_cpp -o dynamic-cpp
+compile_cpp -static -o static-cpp
 PYTHONPATH="$root/tests" python3 -B - "$arch" <<'PY'
 import sys
-from linux_elf import check_static, check_glibc
+from linux_elf import check_static, check_glibc, inspect_elf
 check_static('gcc-one',sys.argv[1])
 check_glibc('dynamic',sys.argv[1])
 check_static('static',sys.argv[1])
+check_glibc('dynamic-cpp',sys.argv[1])
+check_static('static-cpp',sys.argv[1])
+info=inspect_elf('dynamic-cpp',sys.argv[1])
+assert 'libstdc++.so' not in info and 'libgcc_s.so' not in info
 PY
 mv "$HOME/.cache/gcc-one" "$tmp/hidden-cache"
 for app in ./dynamic ./static; do "$app" | grep 'sqrt = 42'; done
-echo 'glibc default and static programs both ran without the cache.'
+for app in ./dynamic-cpp ./static-cpp; do "$app" | grep 'C++ = 42'; done
+echo 'glibc default and static C and C++ programs ran without the cache.'

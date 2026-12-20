@@ -12,7 +12,7 @@ case "$output" in
 esac
 "$ARCH-windres" /dl/gcc/gcc/config/i386/utf8-mingw32.rc launcher-utf8.o
 test -s launcher-utf8.o
-"$ARCH-g++" -std=c++17 -Os -static -s -municode -I/deps/include \
+"$ARCH-g++" -std=c++17 -Os -static -s -I/deps/include \
     launcher.cpp embed.S /deps/lib/libz.a launcher-utf8.o -o "$output"
 test -s "$output"
 "$ARCH-objdump" -h "$output" | grep -F '.rsrc'

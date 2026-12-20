@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the native Darwin C compiler using the runner's Apple Clang and SDK.
+# Build the native Darwin C and C++ compilers using the runner's Apple Clang and SDK.
 set -euo pipefail
 export LC_ALL=C
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -65,7 +65,7 @@ done
 cd "$work/obj"
 "$src/configure" --prefix="$prefix" --build="$cpu-apple-darwin$(uname -r)" \
     --with-sysroot="$SDKROOT" --with-as=/usr/bin/as --with-ld=/usr/bin/ld \
-    --enable-languages=c --disable-bootstrap --disable-multilib \
+    --enable-languages=c,c++ --disable-libstdcxx-pch --disable-bootstrap --disable-multilib \
     --disable-nls --disable-werror --disable-lto --without-isl --without-zstd \
     --disable-libsanitizer --disable-libquadmath --disable-libgomp --disable-libssp \
     --disable-libitm --enable-shared=libgcc --disable-plugin --enable-checking=release
@@ -78,7 +78,8 @@ if ! "$makecmd" MAKEINFO=true configure-libcody; then
 fi
 "$makecmd" -j"$jobs" MAKEINFO=true all-gcc
 "$makecmd" -j"$jobs" MAKEINFO=true all-target-libgcc
-"$makecmd" MAKEINFO=true install-gcc install-target-libgcc
+"$makecmd" -j"$jobs" MAKEINFO=true all-target-libstdc++-v3
+"$makecmd" MAKEINFO=true install-gcc install-target-libgcc install-target-libstdc++-v3
 mkdir -p "$prefix/notices/gcc"
 cp "$src"/COPYING* "$prefix/notices/gcc/"
 for pkg in gmp mpfr mpc; do

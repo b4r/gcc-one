@@ -20,6 +20,7 @@ mkdir -p "$dest"
 cp -rL "$lib/include" "$dest/"
 cp -L "$lib"/crt*.o "$lib"/libgcc*.a "$lib"/libgcc_s.so "$dest/"
 cp -L "$(gcc -print-file-name=liblto_plugin.so)" "$helper/"
+bash "$root/tests/local-cpp.sh" prefix
 python3 "$root/src/pack.py" prefix linux
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I. "$root/src/launcher.cpp" "$root/src/embed.S" -lz -o gcc-one
 python3 "$root/tests/check.py" "$tmp/gcc-one" "$(gcc -dumpfullversion)"

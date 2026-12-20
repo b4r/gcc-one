@@ -94,17 +94,22 @@ rm -rf /work/binutils /work/tools
 stage gcc
 for pkg in gmp mpfr mpc; do mv "/work/src/$pkg" /work/src/gcc/; done
 export CFLAGS_FOR_TARGET='-O2 -g0 -std=gnu23'
+# Do not pass --disable-host-pie: GCC 16 treats enable_host_pie=no as
+# non-empty in gcc/Makefile and expects libiberty/pic/libiberty.a, which
+# --disable-shared does not build. Host PIE defaults off on Linux anyway.
 /work/src/gcc/configure "${common[@]}" --prefix="$prefix" --target="$target" \
     --with-sysroot="$prefix/sysroot" --with-native-system-header-dir=/usr/include \
-    --enable-languages=c --disable-bootstrap --disable-multilib --disable-werror \
-    --disable-host-pie "$pie" --disable-multiarch --disable-plugin --disable-lto \
+    --enable-languages=c,c++ --disable-bootstrap --disable-multilib --disable-werror \
+    "$pie" --disable-multiarch --disable-plugin --disable-lto \
     --disable-libsanitizer --disable-libquadmath --disable-libgomp --disable-libssp \
     --disable-libitm --disable-libcc1 --disable-libstdcxx-pch --disable-fixincludes \
     --without-isl --without-zstd --enable-checking=release
 make -j"$jobs" MAKEINFO=true all-gcc
 echo '==> target libgcc'
 make -j"$jobs" MAKEINFO=true all-target-libgcc
-make MAKEINFO=true install-gcc install-target-libgcc
+echo '==> target libstdc++ and libatomic'
+make -j"$jobs" MAKEINFO=true all-target-libstdc++-v3 all-target-libatomic
+make MAKEINFO=true install-gcc install-target-libgcc install-target-libstdc++-v3 install-target-libatomic
 # GCC can canonicalize the vendor field of a native Debian triple.
 installed_target=$("$prefix/bin/gcc" -dumpmachine)
 test -s "$prefix/lib/gcc/$installed_target/16.2.0/libgcc.a"
@@ -141,3 +146,19 @@ else
 fi
 test "$(env -i "$chroot_bin" "$jail" /hello)" = "isolated C"
 echo '==> isolated C program passed'
+cat > "$jail/hello.cpp" <<'CPP'
+#include <iostream>
+#include <vector>
+#include <stdexcept>
+int main() {
+    try { throw std::runtime_error("isolated C++"); }
+    catch (const std::exception& e) { std::cout << e.what() << '\n'; }
+}
+CPP
+env -i HOME=/home PATH=/nonexistent "$chroot_bin" "$jail" /gcc --c++ -std=c++23 -static /hello.cpp -o /hello-cpp
+test "$(env -i "$chroot_bin" "$jail" /hello-cpp)" = "isolated C++"
+if [[ $libc == glibc ]]; then
+    env -i HOME=/home PATH=/nonexistent "$chroot_bin" "$jail" /gcc --c++ -std=c++23 /hello.cpp -o /dynamic-cpp
+    test "$("$jail/dynamic-cpp")" = "isolated C++"
+fi
+echo '==> isolated C++ program passed'

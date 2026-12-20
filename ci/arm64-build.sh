@@ -119,10 +119,12 @@ cp /dl/binutils/zlib/{zlib.h,zconf.h} /deps/include/
 stage gcc
 /dl/gcc/configure "${gccflags[@]}" --host="$ARCH" --prefix="$PREFIX" \
     --with-sysroot="$PREFIX" --with-native-system-header-dir=/include \
-    --with-gmp=/deps --with-mpfr=/deps --with-mpc=/deps --enable-languages=c \
+    --with-gmp=/deps --with-mpfr=/deps --with-mpc=/deps --enable-languages=c,c++ \
     --disable-win32-registry --disable-win32-utf8-manifest \
-    CC="$ARCH-gcc" CXX="$ARCH-g++" CC_FOR_TARGET="$ARCH-gcc" LDFLAGS="$ldflags"
+    CC="$ARCH-gcc" CXX="$ARCH-g++" CC_FOR_TARGET="$ARCH-gcc" CXX_FOR_TARGET="$ARCH-g++ -nostdinc++" LDFLAGS="$ldflags"
 build_install
 test -s "$PREFIX/bin/gcc.exe"
 test -s "$PREFIX/lib/gcc/$ARCH/16.2.0/libgcc.a"
 test -s "$PREFIX/libexec/gcc/$ARCH/16.2.0/cc1.exe"
+test -s "$PREFIX/bin/g++.exe"
+test -s "$PREFIX/libexec/gcc/$ARCH/16.2.0/cc1plus.exe"

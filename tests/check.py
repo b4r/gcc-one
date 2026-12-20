@@ -15,7 +15,7 @@ win = sys.platform=='win32'
 mac = sys.platform=='darwin'
 portable = sys.platform.startswith('linux') and len(sys.argv)>3
 if portable:
-    from linux_elf import check_glibc, check_static
+    from linux_elf import check_glibc, check_static, inspect_elf
     if len(sys.argv)!=5 or sys.argv[4] not in ('glibc','musl'):
         raise SystemExit('Specify executable, GCC version, amd64|arm64 and glibc|musl')
     libc = sys.argv[4]
@@ -140,14 +140,75 @@ int main(void) {
         print(f'Checked {win_arch} PE headers on the launcher, tools and generated program.')
     if run(program=program) != 'native GCC 42':
         raise RuntimeError('Unexpected output from the compiled test program')
+    # Verify both the C++ driver and standard library really reside in the bundle.
+    assert run('--c++','-dumpfullversion')==expected
+    assert run('--c++','-dumpmachine')==target
+    cpp_helper=Path(run('--c++','-print-prog-name=cc1plus'))
+    if win and not cpp_helper.is_file():
+        cpp_helper=cpp_helper.with_suffix('.exe')
+    assert root in cpp_helper.resolve(strict=True).parents, cpp_helper
+    cpp_library=Path(run('--c++','-print-file-name=libstdc++.a')).resolve(strict=True)
+    assert root in cpp_library.parents,cpp_library
+    (work/'το πρόγραμμα.cpp').write_text(r"""
+#include <iostream>
+#include <vector>
+#include <string>
+#include <stdexcept>
+#include <filesystem>
+extern "C" int answer(void);
+int main() {
+    std::vector<int> values{6, 7};
+    std::string message = "native C++";
+    try {
+        if (message.contains("C++") && std::filesystem::exists("second.c")
+            && values[0] * values[1] == answer())
+            throw std::runtime_error(message);
+    } catch (const std::exception& e) {
+        std::cout << e.what() << " " << answer() << "\n";
+        return 0;
+    }
+    return 1;
+}
+""",encoding='utf-8')
+    cpp_program=work/('my cpp.exe' if win else 'my cpp')
+    alias_program=work/('alias cpp.exe' if win else 'alias cpp')
+    run('-c','second.c','-o','c helper.o')
+    run('--c++','-std=c++23','-O2','-Wall','-Werror',
+        '-finput-charset=UTF-8','-c','το πρόγραμμα.cpp','-o','cpp helper.o')
+    run('--c++','cpp helper.o','c helper.o','-o',str(cpp_program))
+    assert run(program=cpp_program)=='native C++ 42'
+    alias=dest.parent/('g++.exe' if win else 'g++')
+    try:
+        os.link(dest,alias)
+    except OSError:
+        shutil.copy2(dest,alias)
+    run('cpp helper.o','c helper.o','-o',str(alias_program),program=alias)
+    assert run(program=alias_program)=='native C++ 42'
+    if portable:
+        if libc=='glibc':
+            check_glibc(cpp_program,linux_arch)
+            info=inspect_elf(cpp_program,linux_arch)
+            assert "libstdc++.so" not in info and "libgcc_s.so" not in info
+            cpp_static=work/'static cpp'
+            run('--c++','-static','cpp helper.o','c helper.o','-o',str(cpp_static))
+            check_static(cpp_static,linux_arch)
+            assert run(program=cpp_static)=='native C++ 42'
+        else:
+            check_static(cpp_program,linux_arch)
+    if win:
+        require_machine(cpp_program,win_arch)
+    (work/'bad.cpp').write_text('#error expected_failure\n')
+    run('--c++','-c','bad.cpp',expected_return=1)
+    assert not (work/'bad.o').exists()
     (work/'bad.c').write_text('#error expected_failure\n')
     run('-c','bad.c',expected_return=1)
     assert not (work/'bad.o').exists()
     assert marker==(root/'.complete').stat().st_mtime_ns
     shutil.rmtree(root)
     assert Path(run('--print-bundle-dir')).resolve()==root
-    if portable:
-        shutil.rmtree(root)
-        assert run(program=program)=='native GCC 42', 'Output still depends on the compiler cache'
+    shutil.rmtree(root)
+    assert run(program=program)=='native GCC 42', 'C output still depends on the compiler cache'
+    assert run(program=cpp_program)=='native C++ 42', 'C++ output still depends on compiler cache'
+    assert run(program=alias_program)=='native C++ 42'
     print('Passed cold and warm runs, concurrent extraction, relocation, Unicode,')
-    print('C compilation, native linking, execution, error status and cache recreation.')
+    print('C and C++23 compilation, native linking, execution, error status and cache recreation.')

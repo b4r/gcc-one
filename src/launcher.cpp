@@ -29,8 +29,18 @@ namespace fs = std::filesystem;
 using std::runtime_error;
 extern "C" const unsigned char bundle_begin[], bundle_end[];
 
+// A conventional g++ or c++ filename selects the real C++ driver. A single
+// downloaded executable can also select it with a leading --c++ argument.
+static bool cppAlias(const fs::path& invoked) {
+    auto name = invoked.filename().u8string();
+    for (char& ch : name)
+        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+    return name=="g++" || name=="c++" || name=="g++.exe" || name=="c++.exe";
+}
+
 #ifdef _WIN32
 constexpr auto driverName = "bin/gcc.exe";
+constexpr auto cppDriverName = "bin/g++.exe";
 fs::path cacheParent() {
     const auto p = _wgetenv(L"LOCALAPPDATA");
     if (!p || !fs::path(p).is_absolute()) throw runtime_error("LOCALAPPDATA must be an absolute path");
@@ -38,6 +48,7 @@ fs::path cacheParent() {
 }
 #else
 constexpr auto driverName = "bin/gcc";
+constexpr auto cppDriverName = "bin/g++";
 fs::path cacheParent() {
     const char* p = std::getenv("HOME");
     if (!p || !fs::path(p).is_absolute()) throw runtime_error("HOME must be an absolute path");
@@ -113,7 +124,7 @@ fs::path ensureInstalled() {
 #endif
     auto ready = [&] {
         return !fs::is_symlink(dest) && fs::is_regular_file(dest/".complete") &&
-               fs::is_regular_file(dest/driverName);
+               fs::is_regular_file(dest/driverName) && fs::is_regular_file(dest/cppDriverName);
     };
     if (fs::exists(dest)) {
         if (ready()) return dest;
@@ -129,7 +140,8 @@ fs::path ensureInstalled() {
     if (!fs::create_directory(temp)) throw runtime_error("failed to create staging directory");
     try {
         Reader{}.unpack(temp);
-        if (!fs::is_regular_file(temp/driverName)) throw runtime_error("missing GCC driver");
+        if (!fs::is_regular_file(temp/driverName) || !fs::is_regular_file(temp/cppDriverName))
+            throw runtime_error("missing GCC or G++ driver");
         std::ofstream marker(temp / ".complete");
         marker << BUNDLE_ID << '\n';
         marker.close();
@@ -149,25 +161,46 @@ fs::path ensureInstalled() {
 }
 
 #ifdef _WIN32
-int wmain(int argc, wchar_t** argv) try {
+int main(int argc, char** argv) try {
     auto root = ensureInstalled();
-    if (argc==2 && std::wcscmp(argv[1],L"--print-bundle-dir")==0) {
+    if (argc==2 && std::strcmp(argv[1],"--print-bundle-dir")==0) {
         std::cout << root.u8string() << '\n';
         return 0;
     }
-    const auto driver = (root/driverName).make_preferred().wstring();
+    const bool selectCpp = argc>1 && std::strcmp(argv[1],"--c++")==0;
+    // Preserve the rest of the original Windows command line, including response files.
+    const wchar_t* rest = GetCommandLineW();
+    while (*rest==L' ' || *rest==L'\t') ++rest;
+    // Use the wide command line for alias detection so Unicode install paths work.
+    std::wstring invoked;
+    if (*rest==L'"') {
+        ++rest;
+        while (*rest && *rest!=L'"') invoked.push_back(*rest++);
+        if (*rest==L'"') ++rest;
+    } else {
+        while (*rest && *rest!=L' ' && *rest!=L'\t') invoked.push_back(*rest++);
+    }
+    const bool cpp = selectCpp || cppAlias(fs::path(invoked));
+    const auto driver = (root/(cpp?cppDriverName:driverName)).make_preferred().wstring();
     auto old = _wgetenv(L"PATH");
     auto path = (root/"bin").wstring()+L";"+(old?old:L"");
     if (!SetEnvironmentVariableW(L"PATH",path.c_str())) throw runtime_error("cannot set child PATH");
-    // Preserve the rest of the original Windows command line, including response files.
-    const wchar_t* rest = GetCommandLineW();
-    bool quoted = false;
-    while (*rest && (quoted || (*rest!=L' ' && *rest!=L'\t'))) {
-        if (*rest==L'"') quoted = !quoted;
-        ++rest;
+    auto skipToken = [&] {
+        bool quoted = false;
+        while (*rest && (quoted || (*rest!=L' ' && *rest!=L'\t'))) {
+            if (*rest==L'"') quoted = !quoted;
+            ++rest;
+        }
+    };
+    if (selectCpp) {
+        while (*rest==L' ' || *rest==L'\t') ++rest;
+        skipToken(); // consume only the leading --c++ option, leave user args untouched
     }
-    // Anchor the assembler and linker search in the private tool directory.
-    std::wstring cmd = L"\"" + driver + L"\" \"-B" + (root/"bin").wstring() + L"/\"" + rest;
+    // Link the GNU C++ runtime into ordinary executables so they do not
+    // require the compiler cache or a separate GNU runtime installation.
+    std::wstring cmd = L"\"" + driver + L"\" \"-B" + (root/"bin").wstring() + L"/\"";
+    if (cpp) cmd += L" -static-libstdc++ -static-libgcc";
+    cmd += rest;
     STARTUPINFOW si{};
     si.cb=sizeof(si);
     PROCESS_INFORMATION process{};
@@ -200,12 +233,20 @@ int main(int argc, char** argv) try {
         std::cout << root.string() << '\n';
         return 0;
     }
-    std::string driver=(root/driverName).string();
+    const bool selectCpp = argc>1 && !std::strcmp(argv[1],"--c++");
+    const bool cpp = selectCpp || cppAlias(fs::path(argv[0]));
+    const int first = selectCpp?2:1;
+    std::string driver=(root/(cpp?cppDriverName:driverName)).string();
     std::vector<char*> args{driver.data()};
+    std::string staticCpp="-static-libstdc++", staticGcc="-static-libgcc";
+    if (cpp) {
+        args.push_back(staticCpp.data());
+        args.push_back(staticGcc.data());
+    }
 #ifdef __APPLE__
     std::string sdk, option="-isysroot";
     bool selectSDK=true;
-    for (int i=1;i<argc;++i)
+    for (int i=first;i<argc;++i)
         if (!std::strncmp(argv[i],"-isysroot",9) || !std::strncmp(argv[i],"--sysroot",9))
             selectSDK=false;
     if (selectSDK) {
@@ -228,7 +269,7 @@ int main(int argc, char** argv) try {
     bool useStatic=true;
 #endif
     bool bundled=true;
-    for (int i=1;i<argc;++i) {
+    for (int i=first;i<argc;++i) {
         const std::string arg(argv[i]);
         if (arg=="--sysroot" || arg.rfind("--sysroot=",0)==0) bundled=false;
         if (arg=="-static" || arg=="-static-pie" || arg=="-pie" ||
@@ -241,7 +282,7 @@ int main(int argc, char** argv) try {
         if (useStatic) args.push_back(link.data());
     }
 #endif
-    args.insert(args.end(),argv+1,argv+argc);
+    args.insert(args.end(),argv+first,argv+argc);
     args.push_back(nullptr);
     execv(driver.c_str(),args.data());
     throw runtime_error("cannot start GCC: "+std::string(std::strerror(errno)));

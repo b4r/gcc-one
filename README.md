@@ -1,6 +1,6 @@
 # GCC One · 16.2.0
 
-A standalone GitHub Actions project for a small, single-file GNU C compiler distribution. It has no dependency on Ελληνικά-C. The build downloads source archives, compiles GCC and compresses the installed files into a native launcher. The first invocation extracts a private copy and immediately runs the requested command. Subsequent invocations reuse that copy.
+A standalone GitHub Actions project for a small, single-file GNU C and C++ compiler distribution. It has no dependency on Ελληνικά-C. The build downloads source archives, compiles GCC and compresses the installed files into a native launcher. The first invocation extracts a private copy and immediately runs the requested command. Subsequent invocations reuse that copy.
 
 This repository contains source, build scripts and tests. Windows ARM64 and the four Linux builds are experimental. Run their manual jobs before tagging a release.
 
@@ -15,7 +15,7 @@ This repository contains source, build scripts and tests. Windows ARM64 and the 
 | `gcc-linux-musl-amd64` | x86-64 Ubuntu runner, Alpine container | x86-64 Linux |
 | `gcc-linux-musl-arm64` | AArch64 Ubuntu runner, Alpine container | ARM64 Linux |
 
-Each build generates programs for its own platform. Windows includes private MinGW-w64 headers, import libraries, runtime objects and GNU Binutils. It needs no separate MinGW installation, Unix shell, Visual Studio, Python or Docker at run time. The Windows compiler uses the Windows system C runtime. All four Linux executables contain headers, startup files, the selected C library, GCC and GNU Binutils. They need a writable home directory that permits executing the cached tools. Mac builds use the selected Apple SDK and system tools. No Homebrew runtime installation is intended. Each executable ships a C-only GCC. The temporary compilers used to build GCC support C++. This package omits C++, Fortran, 32-bit multilib, LTO, the IDE, shell and debugger.
+Each build generates programs for its own platform. Windows includes private MinGW-w64 headers, import libraries, runtime objects and GNU Binutils. It needs no separate MinGW installation, Unix shell, Visual Studio, Python or Docker at run time. The Windows compiler uses the Windows system C runtime. All four Linux executables contain headers, startup files, the selected C library, GCC and GNU Binutils. They need a writable home directory that permits executing the cached tools. Mac builds use the selected Apple SDK and system tools. No Homebrew runtime installation is intended. Each executable ships GCC, G++, the C++ standard library headers and static libstdc++ and libsupc++ libraries. The C++ driver is selected by a leading `--c++` argument or the executable name `g++` (`g++.exe` on Windows). The launcher requests static linking of libstdc++ and libgcc in C++ mode; the platform C library may still be dynamically linked. This package omits Fortran, 32-bit multilib, LTO, the IDE, shell and debugger.
 
 ## Run on GitHub
 
@@ -44,7 +44,7 @@ gh workflow run build.yml --ref master -f platform=linux-amd64 -f keep_sources=f
 gh run list --workflow build.yml --limit 5
 ```
 
-To run just the four Linux builds, select `linux` instead. For each Windows or Linux build, the log prints elapsed time, last known build stage, line count, seconds since the last output and free disk space every minute. A growing line count shows new output. A quiet compiler can still be working. On failure check the first diagnostic and the last lines printed by the build.
+To run all four Linux builds, select `linux-all` instead. For each Windows or Linux build, the log prints elapsed time, last known build stage, line count, seconds since the last output and free disk space every minute. A growing line count shows new output. A quiet compiler can still be working. On failure check the first diagnostic and the last lines printed by the build.
 
 Download the tested artifact beginning with `gcc-16.2.0-`. The `untested-windows-*` artifacts are temporary inputs for the native tests. Manual builds retain final artifacts for seven days. Extract the ZIP before use. Users only need the matching executable.
 
@@ -58,6 +58,38 @@ Use an unused tag after committing and pushing your changes. For example, if the
 git tag -a v1.2.0 -m "GCC One v1.2.0"
 git push origin refs/tags/v1.2.0
 ```
+
+## Compile C++
+
+The same downloaded executable can compile and link both languages.
+
+```bash
+./gcc-linux-glibc-amd64 --c++ -std=c++23 hello.cpp -o hello
+```
+
+On Windows use PowerShell:
+
+```powershell
+.\gcc.exe --c++ -std=c++23 hello.cpp -o hello.exe
+```
+
+For build systems that expect separate CC and CXX commands, create an alias to the existing executable. On Linux and macOS, for example:
+
+```bash
+export CC="$PWD/gcc-linux-glibc-amd64" # choose the appropriate filename
+ln -s "$CC" g++
+export CXX="$PWD/g++"
+```
+
+On Windows, use a hard link on the same NTFS volume:
+
+```powershell
+$env:CC = (Resolve-Path .\gcc.exe).Path
+New-Item -ItemType HardLink -Path .\g++.exe -Target $env:CC
+$env:CXX = (Resolve-Path .\g++.exe).Path
+```
+
+Both names use the same embedded compiler and cache. No second compiler download is needed. The extracted standard headers can be browsed under the directory reported by `--print-bundle-dir`.
 
 ## Try it on Windows
 
@@ -221,7 +253,7 @@ python3 tests/check.py "dist/gcc-macos-$(uname -m)" 16.2.0
 - The musl build compiles [musl 1.2.6](https://musl.libc.org/releases/) from source in Alpine 3.24. Both variants use a single GCC compilation stage per architecture. The release stores identical input archives once alongside a checksum list and build scripts for each target.
 - Both Windows jobs build their own launcher manifest using GCC’s UTF-8 resource. They link a test copy of the launcher before building the final GCC, then link it again with the real payload. The launcher's object is independent of the Binutils build directory.
 - The Windows x64 recipe uses the [w64devkit 2.12.1 source tree](https://github.com/skeeto/w64devkit/commit/9ffa6d18ef5bec89f0dcf254e0f8bab3cd7ebb30). The build narrows its Dockerfile to the x64 compiler stages. It checks the expected layout and fails if the source recipe is incompatible. The compiler and its libraries are built from source inside Docker. A separate Windows runner tests the native result.
-- Windows ARM64 uses the same checksum-pinned source downloads for GCC 16.2.0, GNU Binutils 2.47, MinGW-w64 14.0.0, GMP, MPFR and MPC. Its separate script builds the Linux cross compiler, ARM64 UCRT startup files, Windows-hosted tools and C compiler. It backports [GCC r17-825](https://github.com/gcc-mirror/gcc/commit/3d17fa457242e0ca1a304c8fc953f778dcfe02c7) for constructor priority support. The ARM64 build uses the Windows threading model. Its build script is included in `build-scripts-windows-arm64.tar.gz`, alongside `Dockerfile.windows-arm64` and a manifest for the shared source archives in the release source bundle.
+- Windows ARM64 uses the same checksum-pinned source downloads for GCC 16.2.0, GNU Binutils 2.47, MinGW-w64 14.0.0, GMP, MPFR and MPC. Its separate script builds the Linux cross compiler, ARM64 UCRT startup files, Windows-hosted tools and C/C++ compilers. It backports [GCC r17-825](https://github.com/gcc-mirror/gcc/commit/3d17fa457242e0ca1a304c8fc953f778dcfe02c7) for constructor priority support. The ARM64 build uses the Windows threading model. Its build script is included in `build-scripts-windows-arm64.tar.gz`, alongside `Dockerfile.windows-arm64` and a manifest for the shared source archives in the release source bundle.
 - Mac uses the [GNU GCC 16.2.0 sources](https://gcc.gnu.org/pub/gcc/releases/gcc-16.2.0/) and [Homebrew's Darwin patch](https://github.com/Homebrew/homebrew-core/blob/main/Patches/gcc/gcc-16.2.0.diff) from a fixed revision. It builds GMP, MPFR and MPC in the GCC source tree, disables bootstrapping and uses Apple's Clang as the initial compiler. The launcher discovers the SDK at runtime, unless the caller supplied a sysroot.
 - For a version upgrade, review the upstream recipes, refresh the archive hashes and patch, and change the expected versions and artifact names in the workflow. A different upstream Dockerfile may require changes in `ci/trim_recipe.py`.
 - Project code is supplied under GPL-3.0-or-later. The toolchain components retain their own licenses and exceptions. For distribution, preserve the corresponding source, build scripts and notices alongside the binaries. The separate source artifacts help with that. Review them before publication and retain them beyond the temporary Actions window.

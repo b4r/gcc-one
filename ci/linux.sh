@@ -51,7 +51,8 @@ fetch_gnu mpc mpc-1.4.1.tar.xz 91204cd32f164bd3b7c992d4a6a8ce6519511aadab30f78b6
 fetch_gnu binutils binutils-2.47.tar.xz 154ab23b60070e8f27013c22977f1129425d67d1e8acd6e13010e617811e4cff
 if [[ $libc == musl ]]; then
     fetch musl-1.2.6.tar.gz d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a \
-        https://musl.libc.org/releases https://www.musl-libc.org/releases
+        https://musl.libc.org/releases https://www.musl-libc.org/releases \
+        https://distfiles.alpinelinux.org/distfiles/v3.24
 fi
 tar -czf "$sources/build-scripts.tar.gz" .github ci src tests README.md LICENSE
 python3 ci/progress.py "$id" docker run --rm -e "KEEP_SOURCES=$keep" \

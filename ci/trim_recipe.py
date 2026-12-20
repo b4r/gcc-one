@@ -1,4 +1,4 @@
-"""Narrow the pinned upstream GCC build to one architecture and a C-only final compiler."""
+"""Narrow the pinned upstream GCC build to one architecture and C and C++ compilers."""
 from pathlib import Path
 import re
 import sys
@@ -50,17 +50,19 @@ def narrow(text):
         ('CRT_LIB32=enable','CRT_LIB32=disable'),
         ('GCC_ARCH_FLAG="--with-arch-32=pentium4 --with-fpmath=sse"','GCC_ARCH_FLAG=""'),
         ('--enable-languages=c,c++,fortran','--enable-languages=c,c++'),
-        ('--enable-languages=c,c++,fortran','--enable-languages=c'),
+        ('--enable-languages=c,c++,fortran','--enable-languages=c,c++'),
     ):
         if origin not in text:
             raise ValueError('unexpected upstream layout for '+origin)
         text=text.replace(origin, change, 1)
-    # The temporary Linux-to-Windows C++ compiler is needed to compile GCC itself.
-    # The final C-only compiler has no c++.exe alias.
+    # Keep the actual g++.exe driver. The launcher handles the c++ alias.
     text, sep, _=text.partition('&& $ARCH-gcc -DEXE=g++.exe')
     if not sep or not text.rstrip().endswith('\\'):
         raise ValueError('expected last C++ alias command')
-    return windows_tools(text.rstrip()[:-1].rstrip()+'\n\n')
+    text = text.rstrip()[:-1].rstrip()+'\n\n'
+    # Both configure invocations use this identical language option.
+    text = text.replace('--enable-languages=c,c++', '--enable-languages=c,c++ --disable-libstdcxx-pch')
+    return windows_tools(text)
 
 def arm64(text):
     # Keep only the pinned Debian base and the pristine source downloads.

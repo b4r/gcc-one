@@ -40,6 +40,36 @@ if grep -Eq '^#define[[:space:]]+SUPPORTS_INIT_PRIORITY[[:space:]]+0$' "$coff"; 
                /^#define[[:space:]]+SUPPORTS_INIT_PRIORITY[[:space:]]+0$/d' "$coff"
 fi
 
+# GCC 16.2.0 has no host configuration for aarch64-w64-mingw32. Backport the
+# upstream config.host entries so the Windows-hosted build gets the MinGW host
+# objects and -lws2_32 (needed by libcommon's sarif-sink.o) instead of failing
+# to link gcov with undefined __imp_socket/__imp_connect.
+python3 - <<'PY'
+from pathlib import Path
+path = Path('/dl/gcc/gcc/config.host')
+text = path.read_text()
+host_case = (
+    '  aarch64*-*-freebsd* | aarch64*-*-linux* | aarch64*-*-fuchsia* |\\\n'
+    '  aarch64*-*-darwin*)\n'
+)
+host_case_new = (
+    '  aarch64*-*-freebsd* | aarch64*-*-linux* | aarch64*-*-fuchsia* |\\\n'
+    '  aarch64*-*-darwin* | aarch64*-*-mingw32*)\n'
+)
+mingw_case = '  i[34567]86-*-mingw32* | x86_64-*-mingw*)\n'
+mingw_case_new = (
+    '  i[34567]86-*-mingw32* | x86_64-*-mingw* | aarch64*-*-mingw*)\n'
+)
+if mingw_case in text:
+    if host_case not in text:
+        raise SystemExit('unexpected GCC config.host aarch64 host stanza')
+    text = text.replace(host_case, host_case_new, 1)
+    text = text.replace(mingw_case, mingw_case_new, 1)
+    path.write_text(text)
+if host_case_new not in text or mingw_case_new not in text:
+    raise SystemExit('unexpected GCC config.host MinGW host stanza')
+PY
+
 stage x-binutils
 /dl/binutils/configure "${binflags[@]}" --prefix=/bootstrap --with-sysroot=/bootstrap
 build_install

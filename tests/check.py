@@ -36,7 +36,12 @@ with tempfile.TemporaryDirectory(prefix='gcc-one-test-') as tmp:
         env.pop(var, None)
     if win:
         env['LOCALAPPDATA']=str(work/'Profile with spaces')
-        system=Path(env['SystemRoot'])
+        # os.environ uppercases keys on Windows, so a plain copy loses the
+        # mixed-case SystemRoot name.
+        system_root=next((v for k,v in env.items() if k.upper()=='SYSTEMROOT'), None)
+        if not system_root:
+            raise RuntimeError('SYSTEMROOT is not set')
+        system=Path(system_root)
         env['PATH']=os.pathsep.join(map(str,[system/'System32',system]))
     else:
         env['HOME']=str(work/'Profile with spaces')

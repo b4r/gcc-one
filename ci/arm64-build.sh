@@ -25,7 +25,8 @@ gccflags=(--build="$build" --target="$ARCH" --disable-bootstrap --disable-multil
           --enable-version-specific-runtime-libs --enable-checking=release
           --disable-nls --disable-werror --disable-lto --disable-libgomp
           --disable-libstdcxx-pch --disable-libquadmath --disable-libsanitizer
-          --disable-libitm --disable-libssp --disable-libcc1 --without-isl --without-zstd
+          --disable-libitm --disable-libssp --disable-libcc1 --disable-fixincludes
+          --without-isl --without-zstd
           CFLAGS=-O2 CXXFLAGS=-O2 CFLAGS_FOR_TARGET=-O2 CXXFLAGS_FOR_TARGET=-O2
           LDFLAGS_FOR_TARGET=-s)
 hostflags=(--build="$build" --host="$ARCH" --enable-static --disable-shared)

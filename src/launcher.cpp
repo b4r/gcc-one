@@ -245,7 +245,11 @@ int main(int argc, char** argv) try {
     }
 #ifdef __APPLE__
     std::string sdk, option="-isysroot";
-    bool selectSDK=true;
+    // Only a standalone driver query can bypass SDK discovery. A leading
+    // --c++ has already been consumed when computing first.
+    const bool infoOnly = argc == first + 1 &&
+        (!std::strcmp(argv[first], "--help") || !std::strcmp(argv[first], "--version"));
+    bool selectSDK = !infoOnly;
     for (int i=first;i<argc;++i)
         if (!std::strncmp(argv[i],"-isysroot",9) || !std::strncmp(argv[i],"--sysroot",9))
             selectSDK=false;

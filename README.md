@@ -1,7 +1,7 @@
 # GCC One
 
-GCC One is a standalone **C and C++ compiler** for Linux, Windows and macOS.
-One executable includes both `gcc` and `g++` from GCC 16.2.0.
+GCC One packages the **C and C++ compilers** from GCC 16.2.0 in one executable
+for Linux, Windows and macOS.
 
 [All releases](https://github.com/b4r/gcc-one/releases) · [C example](#3-compile-and-run-c) · [C++ example](#4-compile-and-run-c) · [Build from source](#build-from-source)
 
@@ -15,7 +15,7 @@ On a Mac with an M-series chip, choose **Apple silicon**.
 | Linux · glibc | [x64][glibc-x64] · [ARM64][glibc-arm] | Choose this for Debian, Ubuntu or Fedora. |
 | Linux · musl | [x64][musl-x64] · [ARM64][musl-arm] | Choose this for Alpine or for static linking by default. |
 | Windows | [x64][win-x64] · [ARM64][win-arm] | MinGW-w64 is included. ARM64 requires Windows 11. |
-| macOS 15+ | [Intel][mac-intel] · [Apple silicon][mac-arm] | Requires Apple Command Line Tools or Xcode. |
+| macOS 15+ | [Intel][mac-intel] · [Apple silicon][mac-arm] | Compiling requires Apple Command Line Tools or Xcode. |
 
 Each build produces programs for its own operating system and CPU.
 On Linux, `uname -m` reports `x86_64` for x64 or `aarch64` for ARM64.
@@ -45,16 +45,35 @@ Put the download in a new folder and open a terminal there. The examples use
 
 **Linux and macOS**
 
-Rename the download to `gcc`. On macOS, if you need Apple's developer tools,
-run `xcode-select --install` and finish the installer first.
+Rename the download to `gcc` and make it executable.
 
 ```sh
 chmod u+x ./gcc
 ./gcc --version
+./gcc --help
 ```
 
 If macOS blocks the first run, verify the download and follow
 [Apple's guidance for opening trusted apps](https://support.apple.com/en-us/102445).
+
+**Before compiling on macOS**
+
+On Intel and Apple silicon, you can run `./gcc --help` and `./gcc --version`
+without installing developer tools. This also works with `./gcc --c++ --help`
+and `./gcc --c++ --version`. Use these commands on their own.
+
+GCC One uses Apple's macOS SDK for system headers and libraries, plus Apple's
+assembler and linker to build programs. If you already have Xcode or the
+Command Line Tools, skip this step. Otherwise, install the smaller
+[Command Line Tools package](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+and finish the installer before compiling.
+
+```sh
+xcode-select --install
+```
+
+To check that macOS can find the SDK, run `xcrun --sdk macosx --show-sdk-path`.
+It should print a directory path.
 
 **Windows PowerShell**
 

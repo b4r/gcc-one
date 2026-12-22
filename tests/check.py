@@ -189,6 +189,16 @@ int main() {
         shutil.copy2(dest,alias)
     run('cpp helper.o','c helper.o','-o',str(alias_program),program=alias)
     assert run(program=alias_program)=='native C++ 42'
+    if mac:
+        from unittest.mock import patch
+        # SDKROOT was removed above. Hide the active developer directory
+        # for these subprocesses without changing the runner's settings.
+        with patch.dict(env, DEVELOPER_DIR=str(work/'missing developer tools')):
+            for driver, prefix in ((dest, ()), (dest, ('--c++',)), (alias, ())):
+                assert expected in run(*prefix, '--version', program=driver)
+                assert run(*prefix, '--help', program=driver)
+            run('-c', 'second.c', expected_return=125)
+        print('Passed macOS help and version checks without SDK discovery.')
     if portable:
         if libc=='glibc':
             check_glibc(cpp_program,linux_arch)
